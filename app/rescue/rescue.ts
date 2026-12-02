@@ -17,8 +17,8 @@ export type Network = { chainId: number; rpc: string; vault: Address; fromBlock:
 export const DEFAULT_NETWORK: Network = {
   chainId: 46630,
   rpc: 'https://rpc.testnet.chain.robinhood.com',
-  vault: '0x75843C1a45D75F3a1768DbBD191DC7939E3731f5',
-  fromBlock: 157178232n,
+  vault: '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE',
+  fromBlock: 160364083n,
   explorer: 'https://explorer.testnet.chain.robinhood.com',
 }
 

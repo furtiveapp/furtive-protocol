@@ -10,8 +10,8 @@ import { newPhrase, accountFromPhrase, sealNote, decoyNote } from '../src/wallet
 import { readVault, findNotes, balances } from '../src/chain.mjs'
 
 const RPC = 'https://rpc.testnet.chain.robinhood.com'
-const VAULT = '0x75843C1a45D75F3a1768DbBD191DC7939E3731f5'
-const FROM_BLOCK = 157178232n
+const VAULT = '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE'
+const FROM_BLOCK = 160364083n
 const RELAYER_URL = process.env.RELAYER_URL || 'http://127.0.0.1:8787'
 const ZERO = '0x0000000000000000000000000000000000000000'
 const chain = defineChain({ id: 46630, name: 'RH testnet', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } })
@@ -56,7 +56,7 @@ const ext = {
 }
 const extDataHash = await pub.readContract({ address: VAULT, abi, functionName: 'extDataHash', args: [ext] })
 const { proof, tx } = await proveTransact({
-  wasm: '../circuits/build/transact_js/transact.wasm', zkey: '../circuits/build/transact_dev.zkey',
+  wasm: '../circuits/build/transact_js/transact.wasm', zkey: '../circuits/build/transact_final.zkey',
   leaves: state.leaves.map((l) => l.commitment), asset: ZERO,
   inputs: [mine[mine.length - 1]], outputs: [{ npk: change.npk, amount: change.amount }],
   publicAmount: parseEther('0.00004'), extDataHash,

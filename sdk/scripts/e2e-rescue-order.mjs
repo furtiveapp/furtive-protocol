@@ -14,8 +14,8 @@ import { prepareOrder, TRIGGER } from '../src/orders.mjs'
 
 const RPC = 'https://rpc.testnet.chain.robinhood.com'
 const RELAYER = 'https://furtive-relayer.furtivehq.workers.dev'
-const VAULT = '0x75843C1a45D75F3a1768DbBD191DC7939E3731f5'
-const FROM = 157178232n
+const VAULT = '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE'
+const FROM = 160364083n
 const PEEK = '0xAe3917FD6bF7cf6dD378cd4ba3110BeEd841959f'
 const ZERO = '0x0000000000000000000000000000000000000000'
 const POOL = { currency0: ZERO, currency1: PEEK, fee: 3000, tickSpacing: 60, hooks: ZERO }
@@ -52,7 +52,7 @@ const prep = await prepareOrder(acct, { assetIn: ZERO, amount: eth.amount, asset
 const info = await (await fetch(`${RELAYER}/info`)).json()
 const ext = { recipient: ZERO, relayer: info.relayer, relayerFee: 0n, adapter: ORDER_BOOK, assetOut: ZERO, minOut: 0n, outNpk: 0n, deadline: BigInt(Math.floor(Date.now() / 1000) + 600), adapterData: prep.adapterData, encryptedOutputs: [decoyNote(), decoyNote()], encryptedSwapNote: '0x' }
 const extDataHash = await pub.readContract({ address: VAULT, abi, functionName: 'extDataHash', args: [ext] })
-const { proof, tx } = await proveTransact({ wasm: '../circuits/build/transact_js/transact.wasm', zkey: '../circuits/build/transact_dev.zkey', leaves: state.leaves.map((l) => l.commitment), asset: ZERO, inputs: [eth], outputs: [], publicAmount: eth.amount, extDataHash })
+const { proof, tx } = await proveTransact({ wasm: '../circuits/build/transact_js/transact.wasm', zkey: '../circuits/build/transact_final.zkey', leaves: state.leaves.map((l) => l.commitment), asset: ZERO, inputs: [eth], outputs: [], publicAmount: eth.amount, extDataHash })
 const res = await post('/relay', { proof, tx, ext })
 ok(res.orderId, `order ${res.orderId} placed privately with all 0.002 ETH`)
 
@@ -65,7 +65,7 @@ const found = await R.find(phrase, net)
 ok(found.orders.length === 1 && found.orders[0].amount === parseEther('0.002'), 'rescue finds the open order from the 12 words alone')
 ok(found.holdings.length === 0, 'and no other balance (it is all in the order)')
 
-const files = { wasm: { type: 'mem', data: new Uint8Array(readFileSync('../circuits/build/transact_js/transact.wasm')) }, zkey: { type: 'mem', data: new Uint8Array(readFileSync('../circuits/build/transact_dev.zkey')) } }
+const files = { wasm: { type: 'mem', data: new Uint8Array(readFileSync('../circuits/build/transact_js/transact.wasm')) }, zkey: { type: 'mem', data: new Uint8Array(readFileSync('../circuits/build/transact_final.zkey')) } }
 const outside = privateKeyToAccount(env.DEPLOYER_PK).address
 const before = await pub.getBalance({ address: outside })
 const steps = await R.rescue(phrase, outside, net, files, (st) => step(st.map((x) => `${x.label}: ${x.state}`).join(' | ')))

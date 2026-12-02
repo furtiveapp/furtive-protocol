@@ -12,8 +12,8 @@ import { prepareOrder, TRIGGER } from '../src/orders.mjs'
 
 const RPC = 'https://rpc.testnet.chain.robinhood.com'
 const RELAYER = 'https://furtive-relayer.furtivehq.workers.dev'
-const VAULT = '0x75843C1a45D75F3a1768DbBD191DC7939E3731f5'
-const FROM = 157178232n
+const VAULT = '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE'
+const FROM = 160364083n
 const PM = '0x8366a39CC670B4001A1121B8F6A443A643e40951'
 const QUOTER = '0x520B8fC1a687eeD97Ad4015c4242A2111d8332aE'
 const PEEK = '0xAe3917FD6bF7cf6dD378cd4ba3110BeEd841959f'
@@ -64,7 +64,7 @@ async function place(amount, order) {
   }
   const extDataHash = await pub.readContract({ address: VAULT, abi, functionName: 'extDataHash', args: [ext] })
   const { proof, tx } = await proveTransact({
-    wasm: '../circuits/build/transact_js/transact.wasm', zkey: '../circuits/build/transact_dev.zkey',
+    wasm: '../circuits/build/transact_js/transact.wasm', zkey: '../circuits/build/transact_final.zkey',
     leaves: state.leaves.map((l) => l.commitment), asset: ZERO, inputs: [eth], outputs: [{ npk: change.npk, amount: change.amount }], publicAmount: amount, extDataHash,
   })
   const res = await post('/relay', { proof, tx, ext })

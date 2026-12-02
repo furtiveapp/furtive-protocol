@@ -212,7 +212,7 @@ function Ticket({
   const have = side === 'buy' ? ethBal : tokBal
 
   const [text, setText] = useState(initialAmount ?? '')
-  const firstSide = useRef(true)
+  const lastSide = useRef(side)
   const [best, setBest] = useState<Best | null | 'loading'>(null)
   // a token Furtive lists starts as vetted, so the button works at once; the live check
   // still runs and replaces this within seconds (and would block it if anything changed)
@@ -231,7 +231,8 @@ function Ticket({
   // Live quote, a moment after typing stops.
   useEffect(() => {
     // switching buy and sell clears the amount, but not on first open (a chat order fills it)
-    if (firstSide.current) return void (firstSide.current = false)
+    if (lastSide.current === side) return
+    lastSide.current = side
     setText('')
     setBest(null)
   }, [side])

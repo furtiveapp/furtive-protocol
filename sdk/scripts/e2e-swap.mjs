@@ -8,12 +8,12 @@ import { accountFromPhrase, sealNote, decoyNote } from '../src/wallet.mjs'
 import { readVault, findNotes, balances } from '../src/chain.mjs'
 
 const RPC = 'https://rpc.testnet.chain.robinhood.com'
-const VAULT = '0x75843C1a45D75F3a1768DbBD191DC7939E3731f5'
-const ADAPTER = '0x9A14Df1Ab1137954b2913C54D60bF740a95A7E89'
+const VAULT = '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE'
+const ADAPTER = '0xddcc1E8555232B345aED7A14dc5Fdd17a5a34A3f'
 const QUOTER = '0x520B8fC1a687eeD97Ad4015c4242A2111d8332aE'
 const PEEK = '0xAe3917FD6bF7cf6dD378cd4ba3110BeEd841959f'
 const ZERO = '0x0000000000000000000000000000000000000000'
-const FROM = 157178232n
+const FROM = 160364083n
 const RELAYER_URL = process.env.RELAYER_URL || 'http://127.0.0.1:8787'
 const chain = defineChain({ id: 46630, name: 'RH testnet', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } })
 const pub = createPublicClient({ chain, transport: http(RPC) })
@@ -47,7 +47,7 @@ const ext = {
 }
 const extDataHash = await pub.readContract({ address: VAULT, abi, functionName: 'extDataHash', args: [ext] })
 const { proof, tx } = await proveTransact({
-  wasm: '../circuits/build/transact_js/transact.wasm', zkey: '../circuits/build/transact_dev.zkey',
+  wasm: '../circuits/build/transact_js/transact.wasm', zkey: '../circuits/build/transact_final.zkey',
   leaves: state.leaves.map((l) => l.commitment), asset: ZERO,
   inputs: [eth], outputs: [{ npk: change.npk, amount: change.amount }], publicAmount: amountIn, extDataHash,
 })

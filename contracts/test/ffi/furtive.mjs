@@ -4,7 +4,7 @@
 import { commitmentOf, createKeys, createNote, proveTransact } from '../../../sdk/src/index.mjs'
 
 const WASM = '../circuits/build/transact_js/transact.wasm'
-const ZKEY = '../circuits/build/transact_dev.zkey'
+const ZKEY = '../circuits/build/transact_final.zkey'
 
 const word = (n) => BigInt(n).toString(16).padStart(64, '0')
 const out = (words) => {

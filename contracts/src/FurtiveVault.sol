@@ -477,8 +477,10 @@ contract FurtiveVault {
     // ───────────────────────────────────────────────────────────────── views
 
     /// @notice The hash a transaction proof commits to for its external data.
-    function extDataHash(ExtData calldata ext) public pure returns (uint256) {
-        return uint256(keccak256(abi.encode(ext))) % FIELD;
+    ///         It includes the chain and this vault's address, so a proof made for
+    ///         this vault can never be replayed on another chain or another vault.
+    function extDataHash(ExtData calldata ext) public view returns (uint256) {
+        return uint256(keccak256(abi.encode(block.chainid, address(this), ext))) % FIELD;
     }
 
     /// @notice The fingerprint stored for an order's terms.

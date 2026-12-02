@@ -4,7 +4,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { createNote } from '@sdk/core.mjs'
 import { sealNote, decoyNote, type Account } from '@sdk/wallet.mjs'
 import { readVault, findNotes, balances, type OwnedNote } from '@sdk/chain.mjs'
-import { CHAIN, VAULT, VAULT_FROM_BLOCK, RELAYER_URL, ETH, GAS_RESERVE, ZK, ADAPTER } from './config'
+import { CHAIN, VAULT, VAULT_FROM_BLOCK, PREVIOUS_VAULT, RELAYER_URL, ETH, GAS_RESERVE, ZK, ADAPTER } from './config'
 import { POOL_KEY, type PoolKey } from './market'
 
 // Robinhood Chain makes a block about every quarter second, so look for results that often.
@@ -29,6 +29,23 @@ export async function loadWallet(account: Account): Promise<Wallet> {
   ])
   const notes = await findNotes(account, state)
   return { notes, balance: balances(notes), depositAddress, depositBalance }
+}
+
+/** What this account still holds in the previous vault, if anything. Once it is
+ *  found empty it stays remembered as empty, since the app never pays into it again. */
+export async function leftInPreviousVault(account: Account): Promise<Map<bigint, bigint> | null> {
+  if (!PREVIOUS_VAULT) return null
+  const key = `furtive.emptied.${PREVIOUS_VAULT.address}.${privateKeyToAccount(account.depositKey).address}`
+  try {
+    if (localStorage.getItem(key) === '1') return null
+  } catch {}
+  const state = await readVault(client, PREVIOUS_VAULT.address, PREVIOUS_VAULT.fromBlock)
+  const held = new Map([...balances(await findNotes(account, state)).entries()].filter(([, v]) => v > 0n))
+  if (held.size) return held
+  try {
+    localStorage.setItem(key, '1')
+  } catch {}
+  return null
 }
 
 /** How much of the deposit wallet can go in right now. */

@@ -3,8 +3,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import qrcode from 'qrcode-generator'
 import type { Account } from '@sdk/wallet.mjs'
 import { Action, Button, Check, Icon, Peeker, Screen, Sheet, Spinner, Ticker, ease, spring, cn } from '@/components/ui'
-import { GAS_RESERVE, explorerTx } from '@/lib/config'
-import { addFunds, depositable, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
+import { CHAIN, GAS_RESERVE, PREVIOUS_VAULT, RELAYER_URL, explorerTx } from '@/lib/config'
+import { addFunds, depositable, leftInPreviousVault, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
 import { eth, parseAmount, short } from '@/lib/format'
 import { notify, openLink, pasteText, tap, telegramBack } from '@/lib/telegram'
 import { checkToken, findToken, units, type Check as TokenCheck, type Token } from '@/lib/market'
@@ -44,6 +44,10 @@ export function Home({
   const [tradeStart, setTradeStart] = useState<{ token: Token; side: 'buy' | 'sell' } | undefined>()
   const [tradeLocked, setTradeLocked] = useState(false)
   const [holdings, setHoldings] = useState<{ token: Token; amount: bigint; check: TokenCheck | null }[]>([])
+  const [leftBehind, setLeftBehind] = useState(false)
+  useEffect(() => {
+    leftInPreviousVault(account).then((m) => setLeftBehind(!!m), () => {})
+  }, [account])
 
   // Every token held privately, with its details, re-checked on this phone each
   // time (the watcher). Nothing about what you hold is sent to any Furtive server.
@@ -173,6 +177,21 @@ export function Home({
 
       {/* Below the stage: open, no boxes. */}
       <div className="flex-1 px-5 pt-7 pb-32">
+        {leftBehind && PREVIOUS_VAULT && (
+          <motion.button
+            type="button"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={() => (tap('light'), PREVIOUS_VAULT && openLink(PREVIOUS_VAULT.rescue))}
+            className="mb-6 flex w-full items-start gap-3 border-l-2 border-ink pl-3 text-left"
+          >
+            <span className="flex-1">
+              <span className="block text-[15px] font-medium">You have funds in the previous vault</span>
+              <span className="mt-0.5 block text-[13.5px] leading-snug text-muted">Furtive moved to a new vault when the ceremony key went live. Tap to take them out with your 12 words, then add them here again.</span>
+            </span>
+          </motion.button>
+        )}
         {empty ? (
           <GetStarted onAdd={() => setSheet('add')} />
         ) : (
@@ -294,7 +313,7 @@ function when(at: number) {
 
 function GetStarted({ onAdd }: { onAdd: () => void }) {
   const steps = [
-    ['Get free test ETH', 'From the Robinhood Chain faucet, sent to your deposit address.'],
+    ['Get free test ETH', 'One tap in Add funds, enough for your first private trade.'],
     ['Move it in', 'It joins the shared pool, where nobody on the chain can tell it is yours.'],
     ['Trade or send privately', 'Buy any token on Robinhood Chain, and nobody on the chain can tell it was you.'],
   ]
@@ -343,6 +362,25 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   const [moved, setMoved] = useState<{ amount: bigint; fee: bigint } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const arrived = wallet.depositBalance > GAS_RESERVE ? wallet.depositBalance - GAS_RESERVE : 0n
+  // Free test ETH for a first trade, so nobody has to leave for the faucet.
+  // 'faucet' means the free top-up isn't available, so only the faucet link shows.
+  const [drip, setDrip] = useState<'idle' | 'asking' | 'sent' | 'faucet'>('idle')
+  const [dripError, setDripError] = useState<string | null>(null)
+  const askDrip = async () => {
+    tap('medium')
+    setDrip('asking')
+    setDripError(null)
+    try {
+      const r = await fetch(`${RELAYER_URL}/drip`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: wallet.depositAddress }) })
+      const j = await r.json().catch(() => ({}))
+      if (r.ok) return setDrip('sent')
+      setDripError(j.error || 'Free test ETH is not available right now. Use the faucet below.')
+      setDrip(j.reason === 'claimed' || j.reason === 'funded' ? 'faucet' : 'idle')
+    } catch {
+      setDripError('Free test ETH is not available right now. Use the faucet below.')
+      setDrip('idle')
+    }
+  }
 
   useEffect(() => {
     depositable(wallet.depositBalance).then(setAmount).catch(() => setAmount(0n))
@@ -407,8 +445,16 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
     <div className="pb-2">
       <h2 className="text-[24px] tracking-[-0.03em]">Add funds</h2>
       <p className="mt-1.5 text-[14.5px] leading-relaxed text-muted">Send ETH on Robinhood Chain to this address from any wallet or exchange. It moves into your private balance by itself, minus a tiny network fee for the move.</p>
+      {CHAIN.id === 46630 && wallet.depositBalance <= GAS_RESERVE && drip !== 'faucet' ? (
+        <div className="mt-4">
+          <Button disabled={drip === 'asking' || drip === 'sent'} onClick={askDrip}>
+            {drip === 'asking' ? <Spinner /> : drip === 'sent' ? 'On its way, moving it in next' : 'Get free test ETH for your first trade'}
+          </Button>
+        </div>
+      ) : null}
+      {dripError && <p className="mt-2 text-[13.5px] text-muted">{dripError}</p>}
       <button type="button" onClick={() => (tap('light'), openLink('https://faucet.testnet.chain.robinhood.com'))} className="mt-3 text-[14px] font-medium text-ink underline decoration-ink/30 underline-offset-4">
-        Need test ETH? Get it free from the Robinhood Chain faucet
+        {CHAIN.id === 46630 && drip !== 'faucet' ? 'Or get more from the Robinhood Chain faucet' : 'Need test ETH? Get it free from the Robinhood Chain faucet'}
       </button>
 
       <div className="mt-6 flex items-center gap-4">

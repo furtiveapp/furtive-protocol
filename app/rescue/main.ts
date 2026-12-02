@@ -3,6 +3,9 @@ import { getAddress, isAddress, type Address } from 'viem'
 import { DEFAULT_NETWORK, find, rescue, show, sweepDropOff, type Found, type Network, type ProofFiles, type Step } from './rescue'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+// Token names and error messages come from the chain, where anyone can write anything:
+// they are always shown as text, never as markup, on the page that holds your 12 words.
+const esc = (v: unknown) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
 // Network settings, editable
 $<HTMLInputElement>('rpc').value = DEFAULT_NETWORK.rpc
@@ -43,8 +46,8 @@ const needed = () => (found ? BigInt(withdrawals()) * found.feePerWithdrawal + 2
 
 function renderHoldings() {
   if (!found) return
-  const rows = found.holdings.map((h) => `<div class="row"><span>${h.symbol}</span><span>${show(h.amount, h.decimals)}</span></div>`)
-  for (const o of found.orders) rows.push(`<div class="row"><span>${o.symbol} <span class="muted">in an open order, cancelled first</span></span><span>${show(o.amount, o.decimals)}</span></div>`)
+  const rows = found.holdings.map((h) => `<div class="row"><span>${esc(h.symbol)}</span><span>${show(h.amount, h.decimals)}</span></div>`)
+  for (const o of found.orders) rows.push(`<div class="row"><span>${esc(o.symbol)} <span class="muted">in an open order, cancelled first</span></span><span>${show(o.amount, o.decimals)}</span></div>`)
   if (found.feeBalance > 0n) rows.push(`<div class="row"><span class="muted">Waiting at your drop-off address</span><span>${show(found.feeBalance, 18)} ETH</span></div>`)
   $('holdings').innerHTML = rows.join('') || '<p class="muted">This account has nothing in the vault.</p>'
 }
@@ -106,13 +109,13 @@ function renderSteps(steps: Step[]) {
     .map((s) => {
       const state =
         s.state === 'done'
-          ? `<span class="ok"><span class="dot"></span>${s.hash ? `<a href="${net.explorer}/tx/${s.hash}" target="_blank" rel="noopener">Sent</a>` : 'Sent'}</span>`
+          ? `<span class="ok"><span class="dot"></span>${s.hash ? `<a href="${esc(net.explorer)}/tx/${esc(s.hash)}" target="_blank" rel="noopener">Sent</a>` : 'Sent'}</span>`
           : s.state === 'working'
             ? '<span><span class="dot working"></span>Sending</span>'
             : s.state === 'failed'
               ? '<span class="bad"><span class="dot"></span>Stopped</span>'
               : '<span class="muted">Waiting</span>'
-      return `<div class="row"><span>${s.label}</span>${state}</div>`
+      return `<div class="row"><span>${esc(s.label)}</span>${state}</div>`
     })
     .join('')
 }
@@ -132,7 +135,7 @@ async function go() {
   const failed = steps.find((s) => s.state === 'failed')
   if (failed) {
     $('doneTitle').textContent = 'Paused'
-    $('doneNote').innerHTML = `<span class="bad">${failed.error}</span> Everything marked Sent has arrived. Nothing else was spent.`
+    $('doneNote').innerHTML = `<span class="bad">${esc(failed.error)}</span> Everything marked Sent has arrived. Nothing else was spent.`
     $('retryBtn').hidden = false
     return
   }

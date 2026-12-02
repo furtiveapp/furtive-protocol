@@ -76,9 +76,12 @@ export function OrderSheet({
   useEffect(() => void ethUsd().then(setUsd), [])
 
   // a new kind starts from its own middle step, and clears an amount typed in the other asset
-  const first = useRef(true)
+  // only a real switch resets (not the first render, which may run twice), so what
+  // the chat filled in survives
+  const lastKind = useRef(kind)
   useEffect(() => {
-    if (first.current) return void (first.current = false)
+    if (lastKind.current === kind) return
+    lastKind.current = kind
     setPct(KIND[kind].steps[1])
     setText('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
