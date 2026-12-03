@@ -14,8 +14,8 @@ import { prepareOrder, TRIGGER } from '../src/orders.mjs'
 
 const RPC = 'https://rpc.testnet.chain.robinhood.com'
 const RELAYER = 'https://furtive-relayer.furtivehq.workers.dev'
-const VAULT = '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE'
-const FROM = 160364083n
+const VAULT = '0xC091878aB83f32c1827Aa4c44F51b162e997E0b0'
+const FROM = 160663694n
 const PEEK = '0xAe3917FD6bF7cf6dD378cd4ba3110BeEd841959f'
 const ZERO = '0x0000000000000000000000000000000000000000'
 const POOL = { currency0: ZERO, currency1: PEEK, fee: 3000, tickSpacing: 60, hooks: ZERO }

@@ -377,6 +377,60 @@ contract FurtiveVaultTest is Test {
         assertEq(vault.held(address(usdg)), 2_988e6, "0.996 ETH sold after the 0.3% fee and the filler's 0.001");
     }
 
+    function test_only_the_named_filler_can_fill() public {
+        adapter.setRate(3_000e6, 1e18);
+        Note memory n = _deposit(alice, 11, 12, ETH, 1 ether);
+        FurtiveVault.OrderTerms memory terms = _terms(address(usdg), 2_900e6, 777, 0, 0, 0);
+        terms.filler = bob;
+        uint256 id = _placeOrder(n, terms);
+
+        // anyone else holding the terms, through any adapter, is refused
+        vm.expectRevert(FurtiveVault.NotFiller.selector);
+        vault.fillOrder(id, terms, address(adapter), "", "proceeds-note");
+        vm.prank(alice);
+        vm.expectRevert(FurtiveVault.NotFiller.selector);
+        vault.fillOrder(id, terms, address(adapter), "", "proceeds-note");
+
+        vm.prank(bob);
+        vault.fillOrder(id, terms, address(adapter), "", "proceeds-note");
+        (, uint256 left,) = vault.orders(id);
+        assertEq(left, 0, "the named filler fills");
+    }
+
+    function test_a_fill_must_use_the_adapter_and_route_in_the_terms() public {
+        adapter.setRate(3_000e6, 1e18);
+        Note memory n = _deposit(alice, 11, 12, ETH, 1 ether);
+        FurtiveVault.OrderTerms memory terms = _terms(address(usdg), 2_900e6, 777, 0, 0, 0);
+        terms.routeHash = keccak256("route-a");
+        uint256 id = _placeOrder(n, terms);
+
+        MockAdapter other = new MockAdapter();
+        other.setRate(3_000e6, 1e18);
+        usdg.mint(address(other), 10_000e6);
+        vm.expectRevert(FurtiveVault.BadSwap.selector);
+        vault.fillOrder(id, terms, address(other), "route-a", "proceeds-note");
+        vm.expectRevert(FurtiveVault.BadSwap.selector);
+        vault.fillOrder(id, terms, address(adapter), "route-b", "proceeds-note");
+
+        vault.fillOrder(id, terms, address(adapter), "route-a", "proceeds-note");
+        (, uint256 left,) = vault.orders(id);
+        assertEq(left, 0, "the set adapter and route fill");
+    }
+
+    function test_every_past_root_stays_known() public {
+        _deposit(alice, 11, 12, ETH, 1 ether);
+        uint256 first = vault.currentRoot();
+        address spammer = makeAddr("spammer");
+        vm.deal(spammer, 200 wei);
+        vm.startPrank(spammer);
+        for (uint256 i = 0; i < 200; i++) vault.deposit{value: 1}(ETH, 1, 1_000 + i, "");
+        vm.stopPrank();
+        assertTrue(vault.isKnownRoot(first), "an old root is still a valid statement about the tree");
+        assertTrue(vault.isKnownRoot(vault.currentRoot()));
+        assertFalse(vault.isKnownRoot(0));
+        assertFalse(vault.isKnownRoot(12345));
+    }
+
     function _terms(address assetOut, uint256 minOut, uint256 outNpk, uint8 trigger, uint160 price, uint256 cancelNpk)
         internal
         view
@@ -393,6 +447,8 @@ contract FurtiveVaultTest is Test {
         t.trigger = trigger;
         t.poolId = POOL;
         t.triggerSqrtPrice = price;
+        t.adapter = address(adapter);
+        t.routeHash = keccak256("");
         t.salt = 1;
     }
 

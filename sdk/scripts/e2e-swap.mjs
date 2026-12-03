@@ -8,12 +8,12 @@ import { accountFromPhrase, sealNote, decoyNote } from '../src/wallet.mjs'
 import { readVault, findNotes, balances } from '../src/chain.mjs'
 
 const RPC = 'https://rpc.testnet.chain.robinhood.com'
-const VAULT = '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE'
-const ADAPTER = '0xddcc1E8555232B345aED7A14dc5Fdd17a5a34A3f'
+const VAULT = '0xC091878aB83f32c1827Aa4c44F51b162e997E0b0'
+const ADAPTER = '0xC9083d143b2C91bde06A2a854dB481Abe8C4324D'
 const QUOTER = '0x520B8fC1a687eeD97Ad4015c4242A2111d8332aE'
 const PEEK = '0xAe3917FD6bF7cf6dD378cd4ba3110BeEd841959f'
 const ZERO = '0x0000000000000000000000000000000000000000'
-const FROM = 160364083n
+const FROM = 160663694n
 const RELAYER_URL = process.env.RELAYER_URL || 'http://127.0.0.1:8787'
 const chain = defineChain({ id: 46630, name: 'RH testnet', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } })
 const pub = createPublicClient({ chain, transport: http(RPC) })

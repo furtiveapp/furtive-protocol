@@ -6,7 +6,8 @@ import {FurtiveVault} from "../src/FurtiveVault.sol";
 import {Groth16Verifier} from "../src/verifiers/TransactVerifier.sol";
 import {UniswapV4Adapter} from "../src/adapters/UniswapV4Adapter.sol";
 
-/// Robinhood Chain testnet (46630). Development proving keys: testnet only.
+/// Robinhood Chain testnet (46630). Deploy through tools/vault-move.mjs, which refuses
+/// any verifier that is not the ceremony's (contracts/src/verifiers = furtive-ceremony/final).
 ///   forge script script/DeployTestnet.s.sol --rpc-url rh_testnet --broadcast
 contract DeployTestnet is Script {
     address constant POOL_MANAGER = 0x8366a39CC670B4001A1121B8F6A443A643e40951;

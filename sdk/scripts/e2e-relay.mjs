@@ -10,8 +10,8 @@ import { newPhrase, accountFromPhrase, sealNote, decoyNote } from '../src/wallet
 import { readVault, findNotes, balances } from '../src/chain.mjs'
 
 const RPC = 'https://rpc.testnet.chain.robinhood.com'
-const VAULT = '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE'
-const FROM_BLOCK = 160364083n
+const VAULT = '0xC091878aB83f32c1827Aa4c44F51b162e997E0b0'
+const FROM_BLOCK = 160663694n
 const RELAYER_URL = process.env.RELAYER_URL || 'http://127.0.0.1:8787'
 const ZERO = '0x0000000000000000000000000000000000000000'
 const chain = defineChain({ id: 46630, name: 'RH testnet', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } })

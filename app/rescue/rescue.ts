@@ -17,8 +17,8 @@ export type Network = { chainId: number; rpc: string; vault: Address; fromBlock:
 export const DEFAULT_NETWORK: Network = {
   chainId: 46630,
   rpc: 'https://rpc.testnet.chain.robinhood.com',
-  vault: '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE',
-  fromBlock: 160364083n,
+  vault: '0xC091878aB83f32c1827Aa4c44F51b162e997E0b0',
+  fromBlock: 160663694n,
   explorer: 'https://explorer.testnet.chain.robinhood.com',
 }
 
@@ -83,7 +83,7 @@ export async function find(phrase: string, net: Network): Promise<Found & { acco
 const PLACED = parseAbiItem('event OrderPlaced(uint256 indexed id, address indexed asset, uint256 amount, bytes sealedTerms)')
 const ORDERS_ABI = parseAbi([
   'function orders(uint256 id) view returns (address asset, uint256 amount, uint256 termsHash)',
-  'struct OrderTerms { address assetOut; uint256 minOut; uint256 outNpk; bytes32 outNoteHash; uint256 cancelNpk; bytes32 cancelNoteHash; bytes32 cancelKeyHash; uint64 expiry; uint8 trigger; bytes32 poolId; uint160 triggerSqrtPrice; uint256 fillerFee; uint256 salt; }',
+  'struct OrderTerms { address assetOut; uint256 minOut; uint256 outNpk; bytes32 outNoteHash; uint256 cancelNpk; bytes32 cancelNoteHash; bytes32 cancelKeyHash; uint64 expiry; uint8 trigger; bytes32 poolId; uint160 triggerSqrtPrice; uint256 fillerFee; address filler; address adapter; bytes32 routeHash; uint256 salt; }',
   'function cancelOrder(uint256 id, OrderTerms terms, bytes32 cancelKey, bytes encryptedNote)',
 ])
 

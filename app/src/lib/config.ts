@@ -9,14 +9,14 @@ export const CHAIN = defineChain({
   blockExplorers: { default: { name: 'Explorer', url: 'https://explorer.testnet.chain.robinhood.com' } },
 })
 
-export const VAULT = '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE' as const
-export const VAULT_FROM_BLOCK = 160364083n
+export const VAULT = '0xC091878aB83f32c1827Aa4c44F51b162e997E0b0' as const
+export const VAULT_FROM_BLOCK = 160663694n
 /** The vault before this one. Funds left there come out with its own rescue page,
  *  which carries the proving key that vault checks. Set by tools/new-vault.mjs. */
-export const PREVIOUS_VAULT: { address: `0x${string}`; fromBlock: bigint; rescue: string } | null = { address: '0x75843C1a45D75F3a1768DbBD191DC7939E3731f5', fromBlock: 157178232n, rescue: 'https://app.furtive.app/rescue-v1' }
+export const PREVIOUS_VAULT: { address: `0x${string}`; fromBlock: bigint; rescue: string } | null = { address: '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE', fromBlock: 160364083n, rescue: 'https://app.furtive.app/rescue-v2' }
 export const RELAYER_URL = import.meta.env.VITE_RELAYER_URL || 'http://127.0.0.1:8787'
 export const ETH = '0x0000000000000000000000000000000000000000' as const
-export const ADAPTER = '0xddcc1E8555232B345aED7A14dc5Fdd17a5a34A3f' as const
+export const ADAPTER = '0xC9083d143b2C91bde06A2a854dB481Abe8C4324D' as const
 export const QUOTER = '0x520B8fC1a687eeD97Ad4015c4242A2111d8332aE' as const
 export const POOL_MANAGER = '0x8366a39CC670B4001A1121B8F6A443A643e40951' as const
 
@@ -37,4 +37,10 @@ export const GAS_RESERVE = 20_000_000_000_000n // 0.00002 ETH
 
 // Compressed, and named by their contents so phones can keep them forever.
 export const ZK = { wasm: '/zk/transact-5e39c4a14d.wasm.gz', zkey: '/zk/transact-5ac3145e81.zkey.gz' }
+// The full SHA-256 of each file once unpacked. The prover refuses anything else, so a
+// swapped file can never make proofs on this phone. The zkey's is the ceremony's own.
+export const ZK_SHA256: Record<string, string> = {
+  [ZK.wasm]: '5e39c4a14d433eccd28072b4efd728dba5492be795b9c2ed8cc4b298a8fe07f9',
+  [ZK.zkey]: '5ac3145e815c84f5b581a39d93b993ca2f3f62517306c955dac32ab417c8d5e0',
+}
 export const explorerTx = (hash: string) => `${CHAIN.blockExplorers.default.url}/tx/${hash}`

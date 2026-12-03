@@ -1,11 +1,11 @@
 {
   "chainId": 46630,
   "network": "Robinhood Chain testnet",
-  "deployedAt": "2026-12-02",
+  "deployedAt": "2026-12-03",
   "provingKeys": "Furtive ceremony: 9 contributions + drand round 6693446, final key sha256 5ac3145e815c84f5b581a39d93b993ca2f3f62517306c955dac32ab417c8d5e0 (https://github.com/furtiveapp/furtive-ceremony/releases/tag/final)",
-  "FurtiveVault": "0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE",
-  "UniswapV4Adapter": "0xddcc1E8555232B345aED7A14dc5Fdd17a5a34A3f",
-  "TransactVerifier": "0x3fDE2a05bF8f1F5d65c8b0CE00a10C0c79d733F7",
+  "FurtiveVault": "0xC091878aB83f32c1827Aa4c44F51b162e997E0b0",
+  "UniswapV4Adapter": "0xC9083d143b2C91bde06A2a854dB481Abe8C4324D",
+  "TransactVerifier": "0xe7D0cBDf5E9d0c4645BAD90EDe4f4535d6157aC3",
   "PoseidonT3": "0x3333333C0A88F9BE4fd23ed0536F9B6c427e3B93",
   "PoseidonT4": "0x4443338EF595F44e0121df4C21102677B142ECF0",
   "UniswapV4PoolManager": "0x8366a39CC670B4001A1121B8F6A443A643e40951",
@@ -13,14 +13,15 @@
   "swapFeeBps": 30,
   "treasury": "0x34bB876fc9E7226BeaA180E3d843E2a2494Ea63f",
   "previousVault": {
-    "FurtiveVault": "0x75843C1a45D75F3a1768DbBD191DC7939E3731f5",
-    "UniswapV4Adapter": "0x9A14Df1Ab1137954b2913C54D60bF740a95A7E89",
-    "TransactVerifier": "0xE3589489bb86c2a4B43cec0Eb3A7B154A5e3AA6b",
-    "fromBlock": 157178232,
-    "retiredAt": "2026-12-02",
-    "note": "development proving key; funds left here can be withdrawn with the rescue tool by entering this vault address"
+    "FurtiveVault": "0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE",
+    "UniswapV4Adapter": "0xddcc1E8555232B345aED7A14dc5Fdd17a5a34A3f",
+    "TransactVerifier": "0x3fDE2a05bF8f1F5d65c8b0CE00a10C0c79d733F7",
+    "fromBlock": 160364083,
+    "retiredAt": "2026-12-03",
+    "rescue": "https://app.furtive.app/rescue-v2",
+    "note": "same ceremony key (5ac3145e815c84f5b581a39d93b993ca2f3f62517306c955dac32ab417c8d5e0); funds left here come out with https://app.furtive.app/rescue-v2"
   },
-  "fromBlock": 160364083,
+  "fromBlock": 160663694,
   "features": "private swaps, withdrawals, limit orders and stop-losses",
   "PEEK": {
     "token": "0xAe3917FD6bF7cf6dD378cd4ba3110BeEd841959f",
@@ -35,6 +36,14 @@
       "TransactVerifier": "0x834FD041872F0A578cf263A5Af325df01A89939E",
       "retiredAt": "2026-11-24",
       "note": "no orders; funds left here can be withdrawn with the rescue tool by entering this vault address"
+    },
+    {
+      "FurtiveVault": "0x75843C1a45D75F3a1768DbBD191DC7939E3731f5",
+      "UniswapV4Adapter": "0x9A14Df1Ab1137954b2913C54D60bF740a95A7E89",
+      "TransactVerifier": "0xE3589489bb86c2a4B43cec0Eb3A7B154A5e3AA6b",
+      "fromBlock": 157178232,
+      "retiredAt": "2026-12-02",
+      "note": "development proving key; funds left here can be withdrawn with the rescue tool by entering this vault address"
     }
   ]
 }

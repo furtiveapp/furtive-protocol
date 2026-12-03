@@ -42,10 +42,13 @@ interface IPoolStateReader {
  *
  * Orders. A limit order or stop-loss is placed with a normal proof: the amount
  * leaves the private balance into an order slot here, and only a fingerprint of
- * its terms is stored. Anyone holding the terms can later fill it, and the vault
- * itself checks that the trade meets them: the token bought, the least it may
- * return, the trigger price read from the Uniswap v4 pool, and the expiry. What
- * comes back becomes a new note under the owner's key. Before expiry only the
+ * its terms is stored. The terms name who may fill the order, the swap adapter
+ * and the exact route; the vault checks every term itself: the filler, the
+ * token bought, the least it may return, the adapter and route, the trigger
+ * price read from the Uniswap v4 pool, and the expiry. The pool price can be
+ * moved inside a single transaction, so an order whose filler is left open can
+ * be filled early by anyone holding its terms; the app always names its filler.
+ * What comes back becomes a new note under the owner's key. Before expiry only the
  * owner (who alone knows the cancel key) can cancel; after expiry anyone holding
  * the terms can, and a cancelled order can only return to the owner as a note.
  *
@@ -57,7 +60,6 @@ contract FurtiveVault {
     uint256 internal constant FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
     uint256 internal constant MAX_AMOUNT = 2 ** 248;
     uint256 internal constant MAX_LEAVES = 2 ** 32;
-    uint256 public constant ROOT_HISTORY = 64;
     uint256 public constant MAX_SWAP_FEE_BPS = 100;
     uint256 public constant CAP_PERIOD = 14 days;
     uint256 public constant MAX_DOUBLINGS = 8;
@@ -115,6 +117,9 @@ contract FurtiveVault {
         bytes32 poolId; // the Uniswap v4 pool whose price is the trigger
         uint160 triggerSqrtPrice; // the trigger, as that pool's sqrtPriceX96
         uint256 fillerFee; // the most the filler may take, in the order's asset
+        address filler; // the only account that may fill; zero lets anyone holding the terms fill
+        address adapter; // the swap adapter the fill must use
+        bytes32 routeHash; // keccak256 of the adapter data (the route) the fill must use
         uint256 salt; // makes every fingerprint unique
     }
 
@@ -144,8 +149,9 @@ contract FurtiveVault {
     uint256 internal immutable totalB;
 
     LeanIMTData internal tree;
-    uint256[ROOT_HISTORY] public roots;
-    uint256 public currentRootIndex;
+    /// @notice Every root the tree has had. A root stays a true statement about the
+    ///         tree for good, and nullifiers stop any note being spent twice.
+    mapping(uint256 => bool) public knownRoot;
 
     mapping(uint256 => bool) public nullifierSpent;
     /// @notice Funds that back notes, per asset.
@@ -205,6 +211,7 @@ contract FurtiveVault {
     error TermsMismatch();
     error TriggerNotMet();
     error NotCancellable();
+    error NotFiller();
 
     modifier nonReentrant() {
         if (_lock == 1) revert Reentrancy();
@@ -263,7 +270,7 @@ contract FurtiveVault {
         if (amount == 0) revert BadAmount();
         if (npk == 0 || npk >= FIELD) revert BadNpk();
         (uint256 perDeposit, uint256 total) = depositLimits(asset);
-        if (amount > perDeposit || held[asset] + amount > total) revert OverDepositLimit();
+        if (amount > perDeposit || held[asset] + escrowed[asset] + amount > total) revert OverDepositLimit();
 
         uint256 received;
         if (asset == NATIVE) {
@@ -355,8 +362,9 @@ contract FurtiveVault {
     }
 
     /**
-     * @notice Fill an open order. Anyone holding its terms may call; the vault checks
-     *         every term itself, so a filler can only make the trade the owner set.
+     * @notice Fill an open order. Only the filler named in its terms may call (anyone,
+     *         if none is named); the vault checks every term itself, so a filler can
+     *         only make the trade the owner set, through the adapter and route set.
      * @param encryptedNote the sealed note for the proceeds, fixed by the owner in the terms
      */
     function fillOrder(
@@ -369,7 +377,9 @@ contract FurtiveVault {
         Order memory o = orders[id];
         if (o.amount == 0) revert NoSuchOrder();
         if (termsHash(terms) != o.termsHash || keccak256(encryptedNote) != terms.outNoteHash) revert TermsMismatch();
+        if (terms.filler != address(0) && msg.sender != terms.filler) revert NotFiller();
         if (block.timestamp > terms.expiry) revert Expired();
+        if (adapter != terms.adapter || keccak256(adapterData) != terms.routeHash) revert BadSwap();
         if (!triggerMet(terms)) revert TriggerNotMet();
         if (terms.assetOut == o.asset || adapter == address(this) || adapter.code.length == 0) revert BadSwap();
         if (terms.outNpk == 0 || terms.outNpk >= FIELD) revert BadNpk();
@@ -499,11 +509,7 @@ contract FurtiveVault {
     }
 
     function isKnownRoot(uint256 root) public view returns (bool) {
-        if (root == 0) return false;
-        for (uint256 i = 0; i < ROOT_HISTORY; i++) {
-            if (roots[i] == root) return true;
-        }
-        return false;
+        return root != 0 && knownRoot[root];
     }
 
     function currentRoot() external view returns (uint256) {
@@ -550,9 +556,7 @@ contract FurtiveVault {
     }
 
     function _pushRoot() private {
-        uint256 next = (currentRootIndex + 1) % ROOT_HISTORY;
-        roots[next] = tree._root();
-        currentRootIndex = next;
+        knownRoot[tree._root()] = true;
     }
 
     function _balance(address asset) private view returns (uint256) {

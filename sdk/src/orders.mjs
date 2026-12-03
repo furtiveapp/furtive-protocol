@@ -24,12 +24,27 @@ export const ORDER_TERMS_ABI = [
       { name: 'poolId', type: 'bytes32' },
       { name: 'triggerSqrtPrice', type: 'uint160' },
       { name: 'fillerFee', type: 'uint256' },
+      { name: 'filler', type: 'address' },
+      { name: 'adapter', type: 'address' },
+      { name: 'routeHash', type: 'bytes32' },
       { name: 'salt', type: 'uint256' },
     ],
   },
 ]
 
 export const TRIGGER = { none: 0, atOrBelow: 1, atOrAbove: 2 }
+
+/** A Uniswap v4 pool key, as the swap adapter reads its route. */
+export const POOL_KEY_ABI = [
+  { name: 'currency0', type: 'address' },
+  { name: 'currency1', type: 'address' },
+  { name: 'fee', type: 'uint24' },
+  { name: 'tickSpacing', type: 'int24' },
+  { name: 'hooks', type: 'address' },
+]
+
+/** The adapter data a fill must pass: the route, encoded once, the same everywhere. */
+export const routeData = (route) => encodeAbiParameters([{ type: 'tuple[]', components: POOL_KEY_ABI }], [route])
 
 const rand32 = () => toHex(globalThis.crypto.getRandomValues(new Uint8Array(32)))
 
@@ -61,8 +76,16 @@ export async function openData(viewKey, hex) {
  * order; if it fills, at least `minOut` of `assetOut` comes back as a note only this
  * account can open. Optional trigger: only fill while the pool price is at or
  * below (stop on a buy, limit on a sell) or at or above `triggerSqrtPrice`.
+ *
+ * `filler` is the only account the vault will let fill it (the order-watcher), and
+ * the fill must go through `adapter` along `route`. The pool price can be moved
+ * inside one transaction, so an order anyone could fill could be filled early by
+ * whoever learns its terms; naming the filler closes that.
  */
-export async function prepareOrder(account, { assetIn, amount, assetOut, minOut, expiry, trigger = TRIGGER.none, poolId = `0x${'0'.repeat(64)}`, triggerSqrtPrice = 0n, fillerFee = 0n }) {
+export async function prepareOrder(account, { assetIn, amount, assetOut, minOut, expiry, trigger = TRIGGER.none, poolId = `0x${'0'.repeat(64)}`, triggerSqrtPrice = 0n, fillerFee = 0n, filler, adapter, route }) {
+  if (!filler || /^0x0{40}$/i.test(filler)) throw new Error('an order must name its filler')
+  if (!adapter || !Array.isArray(route) || route.length === 0) throw new Error('an order must name its adapter and route')
+  const fillData = routeData(route)
   // the proceeds note: its amount is set by the vault from what the swap returns
   const out = await createNote({ pk: account.pk, asset: assetOut, amount: 0n })
   const outSealed = await sealNote(account.viewKey, { blinding: out.blinding, amount: 0n, asset: BigInt(assetOut) })
@@ -83,10 +106,13 @@ export async function prepareOrder(account, { assetIn, amount, assetOut, minOut,
     poolId,
     triggerSqrtPrice: BigInt(triggerSqrtPrice),
     fillerFee: BigInt(fillerFee),
+    filler,
+    adapter,
+    routeHash: keccak256(fillData),
     salt: randomField(),
   }
   const hash = termsHash(terms)
   // everything 12 words need to recognise and cancel it later
-  const sealedTerms = await sealData(account.viewKey, { v: 1, assetIn, amount, terms, cancelKey, outSealed, backSealed })
-  return { terms, termsHash: hash, sealedTerms, cancelKey, outSealed, backSealed, adapterData: encodeAbiParameters([{ type: 'uint256' }, { type: 'bytes' }], [hash, sealedTerms]) }
+  const sealedTerms = await sealData(account.viewKey, { v: 2, assetIn, amount, terms, cancelKey, outSealed, backSealed })
+  return { terms, termsHash: hash, sealedTerms, cancelKey, outSealed, backSealed, fillData, adapterData: encodeAbiParameters([{ type: 'uint256' }, { type: 'bytes' }], [hash, sealedTerms]) }
 }

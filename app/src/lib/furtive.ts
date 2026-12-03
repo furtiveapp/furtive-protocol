@@ -120,7 +120,7 @@ export const warmUp = () => {
 const prove = (params: unknown) => ask<{ proof: unknown; tx: Record<string, unknown> }>({ params })
 
 // The relayer's address does not change during a session.
-let info: Promise<{ relayer?: string; error?: string }> | null = null
+let info: Promise<{ relayer?: string; watcher?: string; error?: string }> | null = null
 // Asked a few times before giving up, so a busy moment on the network never stops a trade.
 async function askInfo() {
   let last: unknown

@@ -11,8 +11,8 @@ import { encodeAbiParameters, getAddress, keccak256, parseAbi, toHex, type Addre
 import type { Account } from '@sdk/wallet.mjs'
 import type { OwnedNote } from '@sdk/chain.mjs'
 import { prepareOrder, TRIGGER } from '@sdk/orders.mjs'
-import { ETH, POOL_MANAGER, RELAYER_URL, VAULT } from './config'
-import { client, logActivity, privateTx, type Stage } from './furtive'
+import { ADAPTER, ETH, POOL_MANAGER, RELAYER_URL, VAULT } from './config'
+import { client, logActivity, privateTx, relayerInfo, type Stage } from './furtive'
 import { POOL_KEY, quote, units, type PoolKey, type Token } from './market'
 
 /** The vault's ORDER_BOOK marker: address(uint160(uint256(keccak256("furtive.orders")))). */
@@ -170,9 +170,14 @@ export async function placeOrder(
   const assetIn = k.side === 'buy' ? ETH : o.token.address
   const assetOut = k.side === 'buy' ? o.token.address : ETH
   const expiry = Math.floor(Date.now() / 1000) + o.expiresIn
+  // only the order-watcher may fill it, through our adapter, along this one pool
+  const info = await relayerInfo()
+  const filler = info.watcher || info.relayer
+  if (!filler) throw new Error(info.error || 'The order watcher is not reachable right now.')
   const prep = await prepareOrder(account, {
     assetIn, amount: o.amount, assetOut, minOut: o.plan.minOut, expiry,
     trigger: o.plan.trigger, poolId: poolIdOf(o.plan.pool), triggerSqrtPrice: o.plan.triggerSqrtPrice,
+    filler, adapter: ADAPTER, route: [o.plan.pool],
   })
   const { hash, orderId } = await privateTx(account, notes, assetIn, o.amount, async (relayer, sealed) => ({
     recipient: ETH, relayer, relayerFee: 0n, adapter: ORDER_BOOK, assetOut: ETH, minOut: 0n, outNpk: 0n,
