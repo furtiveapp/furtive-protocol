@@ -16,4 +16,4 @@ Furtive's privacy protocol is our own design, built on open work by others. Than
 | [Uniswap v4](https://github.com/Uniswap/v4-core) | Uniswap Labs | — | The pools trades route through. Called on-chain; no code copied |
 | [Foundry](https://github.com/foundry-rs/foundry) | Foundry contributors | MIT / Apache-2.0 | Building and testing the contracts |
 
-The development proving key in this repository comes from a single-contributor phase 2 and is for testnet only. Mainnet will use a public phase 2 ceremony.
+The proving key comes from the public Furtive ceremony (github.com/furtiveapp/furtive-ceremony), built on the Perpetual Powers of Tau. A further round with named outside contributors is planned before mainnet.
