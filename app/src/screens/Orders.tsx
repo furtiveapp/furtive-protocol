@@ -285,6 +285,11 @@ export function OrderSheet({
             )}
           </div>
 
+          {shown && k.side === 'sell' && !k.up && (
+            <p className="mt-2.5 px-1 text-[12.5px] leading-relaxed text-muted">
+              It sells once {token.symbol} has stayed at or below {money(shown.triggerPrice, usd)} for about two minutes. In a fast market it can sell lower, down to the guaranteed amount.
+            </p>
+          )}
           {error && <p className="mt-3 text-[13.5px] text-danger">{error}</p>}
           <Button className="mt-5" disabled={!ready} onClick={go}>
             {`Place ${k.label.toLowerCase()} privately`}
