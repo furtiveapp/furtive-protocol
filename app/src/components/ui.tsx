@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { AnimatePresence, animate, motion, useMotionValue, useSpring, useTransform, type HTMLMotionProps, type PanInfo } from 'motion/react'
+import { createPortal } from 'react-dom'
+import { AnimatePresence, animate, motion, useDragControls, useMotionValue, useSpring, useTransform, type HTMLMotionProps, type PanInfo } from 'motion/react'
 import { clsx } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 import { tap, telegramBack } from '@/lib/telegram'
@@ -206,14 +207,53 @@ export function TopBar({ title, onBack, right }: { title?: string; onBack?: () =
 }
 
 /** A bottom sheet. Drag it down, or tap outside, to close. */
+const typing = () => {
+  const el = document.activeElement
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+}
+
+/** How much of the screen the on-screen keyboard covers, and the height still visible. */
+function useKeyboard() {
+  const [kb, setKb] = useState({ cover: 0, visible: typeof window === 'undefined' ? 800 : window.innerHeight })
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    // only while something is being typed: some web views report a smaller visual
+    // viewport even with no keyboard, and the sheet must not float up for nothing
+    const on = () => {
+      const open = typing()
+      setKb({ cover: open ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0, visible: Math.round(open ? vv.height : window.innerHeight) })
+    }
+    on()
+    vv.addEventListener('resize', on)
+    vv.addEventListener('scroll', on)
+    document.addEventListener('focusin', on)
+    document.addEventListener('focusout', () => setTimeout(on, 50))
+    return () => (vv.removeEventListener('resize', on), vv.removeEventListener('scroll', on), document.removeEventListener('focusin', on))
+  }, [])
+  return kb
+}
+
+/**
+ * A bottom sheet. It closes only on purpose: dragging the handle down, or tapping
+ * outside while nothing is being typed (a tap outside while typing just puts the
+ * keyboard away). It rides above the keyboard, so the figures stay in view.
+ */
 export function Sheet({ open, onClose, children, locked = false }: { open: boolean; onClose: () => void; children: ReactNode; locked?: boolean }) {
   const y = useMotionValue(0)
   const backdrop = useTransform(y, [0, 400], [1, 0])
+  const drag = useDragControls()
+  const kb = useKeyboard()
   const end = (_: unknown, info: PanInfo) => {
-    if (!locked && (info.offset.y > 120 || info.velocity.y > 600)) onClose()
+    if (!locked && (info.offset.y > 140 || info.velocity.y > 700)) onClose()
     else animate(y, 0, spring)
   }
-  return (
+  const outside = () => {
+    if (typing()) return (document.activeElement as HTMLElement).blur()
+    if (!locked) onClose()
+  }
+  // drawn at the top of the page, so nothing on the screen behind (the tab bar) can cover it
+  return createPortal(
     <AnimatePresence>
       {open && (
         <div className="fixed inset-0 z-50">
@@ -223,31 +263,34 @@ export function Sheet({ open, onClose, children, locked = false }: { open: boole
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => !locked && onClose()}
+            onClick={outside}
           />
           <motion.section
             role="dialog"
-            className="absolute inset-x-0 bottom-0 mx-auto max-w-[460px] rounded-t-[32px] bg-paper shadow-[0_-20px_60px_rgba(22,23,27,.18)]"
-            style={{ y }}
+            className="absolute inset-x-0 mx-auto flex max-w-[460px] flex-col rounded-t-[32px] bg-paper shadow-[0_-20px_60px_rgba(22,23,27,.18)] transition-[bottom] duration-200"
+            style={{ y, bottom: kb.cover, maxHeight: kb.visible - 12 }}
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
             transition={spring}
             drag={locked ? false : 'y'}
+            dragControls={drag}
+            dragListener={false}
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0.04, bottom: 0.6 }}
             onDragEnd={end}
           >
-            <div className="flex justify-center pt-2.5 pb-1">
+            <div className="flex shrink-0 touch-none justify-center pt-2.5 pb-2" onPointerDown={(e) => !locked && drag.start(e)}>
               <span className="h-1.5 w-10 rounded-full bg-ink/12" />
             </div>
-            <motion.div layout transition={spring} className="safe-b px-5 pt-2">
+            <motion.div layout transition={spring} className="safe-b min-h-0 overflow-y-auto overscroll-contain px-5 pt-1">
               {children}
             </motion.div>
           </motion.section>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   )
 }
 

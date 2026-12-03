@@ -280,6 +280,7 @@ export function OrderSheet({
               <>
                 <Row small label="You get about" value={`${units(shown.expected, outDecimals, 6)} ${outSymbol}`} />
                 <Row small label="Guaranteed at least, or it waits" value={`${units(shown.minOut, outDecimals, 6)} ${outSymbol}`} />
+                <Row small label="Filled only by" value="Furtive's order watcher" />
               </>
             )}
           </div>

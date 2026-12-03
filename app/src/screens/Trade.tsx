@@ -389,18 +389,21 @@ function Ticket({
           <span className="block truncate text-[18px] tracking-[-0.02em]">{token.symbol}</span>
           <span className="block truncate text-[13px] text-muted">{token.name}</span>
         </span>
-        <Segmented value={side} onChange={(v) => (tap('light'), setSide(v))} canSell={tokBal > 0n} />
       </div>
 
-      <div className="mt-7 text-center">
+      <Segmented value={side} onChange={(v) => (tap('light'), setSide(v))} canSell={tokBal > 0n} symbol={token.symbol} />
+
+      <div className="mt-6 text-center">
         <div className="flex items-baseline justify-center gap-2">
           <input
             inputMode="decimal"
             placeholder="0"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            style={{ width: `${Math.max(1, text.length) * 0.6 + 0.3}em` }}
-            className={cn('max-w-[72%] bg-transparent text-center text-[48px] leading-none font-medium tracking-[-0.05em] tabular outline-none placeholder:text-muted-ink', tooMuch && have > 0n && 'text-danger')}
+            enterKeyHint="done"
+            onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()}
+            style={{ width: `${Math.max(1, text.length) * 0.62 + 0.4}em`, fontSize: text.length > 10 ? 30 : text.length > 7 ? 38 : 48 }}
+            className={cn('max-w-[78%] bg-transparent text-center leading-none font-medium tracking-[-0.04em] tabular outline-none placeholder:text-muted-ink', tooMuch && have > 0n && 'text-danger')}
           />
           <span className="text-[20px] text-muted">{inSymbol}</span>
         </div>
@@ -472,15 +475,19 @@ function Ticket({
   )
 }
 
-function Segmented({ value, onChange, canSell }: { value: 'buy' | 'sell'; onChange: (v: 'buy' | 'sell') => void; canSell: boolean }) {
+/** Buy or sell, full width and impossible to miss. Selling waits until you hold some. */
+function Segmented({ value, onChange, canSell, symbol }: { value: 'buy' | 'sell'; onChange: (v: 'buy' | 'sell') => void; canSell: boolean; symbol: string }) {
   return (
-    <div className="relative flex rounded-full bg-paper-2 p-1 text-[13.5px] font-medium">
-      {(['buy', 'sell'] as const).map((v) => (
-        <button key={v} type="button" disabled={v === 'sell' && !canSell} onClick={() => onChange(v)} className="relative z-10 rounded-full px-3.5 py-1.5 capitalize disabled:opacity-35">
-          {value === v && <motion.span layoutId="seg" className="absolute inset-0 -z-10 rounded-full bg-ink" transition={spring} />}
-          <span className={cn('transition-colors', value === v ? 'text-paper' : 'text-ink')}>{v}</span>
-        </button>
-      ))}
+    <div className="mt-5">
+      <div className="relative grid grid-cols-2 rounded-full bg-paper-2 p-1 text-[15.5px] font-medium">
+        {(['buy', 'sell'] as const).map((v) => (
+          <button key={v} type="button" disabled={v === 'sell' && !canSell} onClick={() => value !== v && onChange(v)} className="relative z-10 h-11 rounded-full capitalize disabled:opacity-35">
+            {value === v && <motion.span layoutId="seg" className="absolute inset-0 -z-10 rounded-full bg-ink" transition={spring} />}
+            <span className={cn('transition-colors', value === v ? 'text-paper' : 'text-ink')}>{v === 'buy' ? `Buy ${symbol}` : `Sell ${symbol}`}</span>
+          </button>
+        ))}
+      </div>
+      {!canSell && <p className="mt-2 text-center text-[12.5px] text-muted-ink">Sell opens once you hold {symbol}.</p>}
     </div>
   )
 }

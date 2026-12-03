@@ -8,7 +8,7 @@ import { addFunds, depositable, leftInPreviousVault, ethUsd, friendly, loadActiv
 import { eth, parseAmount, short } from '@/lib/format'
 import { notify, openLink, pasteText, tap, telegramBack } from '@/lib/telegram'
 import { checkToken, findToken, units, type Check as TokenCheck, type Token } from '@/lib/market'
-import { activityIcon, activityTitle } from './Tabs'
+import { ActivityBadge, activitySign, activityTitle, activityTone } from './Tabs'
 import { Avatar, TradeSheet } from './Trade'
 
 const fmtEth = (n: number) => (n === 0 ? '0' : n.toLocaleString('en-US', { maximumFractionDigits: 6 }))
@@ -119,33 +119,38 @@ export function Home({
     <Screen>
       {/* The stage: balance on ink, the Peeker rising from its bottom edge. */}
       <section className="relative mx-2 mt-2 overflow-hidden rounded-[34px] bg-ink px-5 pt-4 pb-0 text-paper">
-        <div className="pointer-events-none absolute -top-24 left-1/2 h-72 w-[140%] -translate-x-1/2 rounded-full bg-[radial-gradient(closest-side,rgba(243,239,231,.14),transparent)]" />
+        {/* Colour that drifts slowly behind the balance: gold, violet and teal on ink. */}
+        <motion.div aria-hidden className="pointer-events-none absolute -top-28 -right-20 size-80 rounded-full bg-[radial-gradient(closest-side,rgba(224,169,74,.55),transparent)] blur-2xl" animate={{ x: [0, -24, 0], y: [0, 18, 0] }} transition={{ duration: 14, repeat: Infinity, ease: 'easeInOut' }} />
+        <motion.div aria-hidden className="pointer-events-none absolute -bottom-24 -left-24 size-80 rounded-full bg-[radial-gradient(closest-side,rgba(124,92,230,.5),transparent)] blur-2xl" animate={{ x: [0, 30, 0], y: [0, -14, 0] }} transition={{ duration: 17, repeat: Infinity, ease: 'easeInOut' }} />
+        <motion.div aria-hidden className="pointer-events-none absolute top-16 left-1/3 size-56 rounded-full bg-[radial-gradient(closest-side,rgba(46,170,150,.32),transparent)] blur-2xl" animate={{ x: [0, 20, -10, 0], y: [0, 10, -6, 0] }} transition={{ duration: 20, repeat: Infinity, ease: 'easeInOut' }} />
+        <div aria-hidden className="pointer-events-none absolute inset-0 rounded-[34px] shadow-[inset_0_1px_0_rgba(255,255,255,.08)]" />
         <header className="relative flex h-10 items-center justify-between">
           <span className="text-[17px] font-medium tracking-[-0.03em]">furtive</span>
-          <span className="flex items-center gap-1.5 text-[12px] text-muted-ink">
+          <span className="flex items-center gap-1.5 rounded-full bg-paper/10 px-2.5 py-1 text-[12px] text-paper/80 backdrop-blur">
             <motion.span className="size-1.5 rounded-full bg-[#5DBB83]" animate={{ opacity: loading ? [1, 0.3, 1] : 1 }} transition={{ duration: 1, repeat: loading ? Infinity : 0 }} />
             Testnet
           </span>
         </header>
 
         <button type="button" onClick={toggleHidden} className="relative mt-7 block w-full text-left" aria-label={hidden ? 'Show balance' : 'Hide balance'}>
-          <span className="flex items-center gap-2 text-[13.5px] text-muted-ink">
+          <span className="flex items-center gap-2 text-[13.5px] text-paper/70">
+            <svg viewBox="0 0 24 24" className="size-[14px]" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
             Private balance
-            <span className="rounded-full border border-paper/15 px-2 py-0.5 text-[11px]">{hidden ? 'Tap to show' : 'Tap to hide'}</span>
+            <span className="rounded-full bg-paper/10 px-2 py-0.5 text-[11px] text-paper/70">{hidden ? 'Tap to show' : 'Tap to hide'}</span>
           </span>
           <span className="mt-2 flex h-[58px] items-baseline gap-2">
             {wallet ? (
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span key={hidden ? 'h' : 'v'} initial={{ opacity: 0, filter: 'blur(8px)' }} animate={{ opacity: 1, filter: 'blur(0px)' }} exit={{ opacity: 0, filter: 'blur(8px)' }} transition={{ duration: 0.3 }} className="flex items-baseline gap-2">
                   <span className={cn(size, 'leading-none font-medium tracking-[-0.05em]')}>{hidden ? '••••••' : <Ticker value={toEth(balance)} format={fmtEth} />}</span>
-                  <span className="text-[18px] text-muted-ink">ETH</span>
+                  <span className="text-[18px] text-paper/60">ETH</span>
                 </motion.span>
               </AnimatePresence>
             ) : (
               <span className="mt-2 h-[44px] w-[170px] animate-pulse rounded-2xl bg-paper/10" />
             )}
           </span>
-          <span className="mt-1.5 block h-5 text-[15px] text-muted-ink tabular">{wallet && price !== null ? mask(`≈ ${fmtUsd(toEth(balance) * price)}`) : ''}</span>
+          <span className="mt-1.5 block h-5 text-[15px] text-paper/60 tabular">{wallet && price !== null ? mask(`≈ ${fmtUsd(toEth(balance) * price)}`) : ''}</span>
         </button>
 
         <div className="relative mt-6 flex items-end justify-between">
@@ -228,7 +233,7 @@ export function Home({
             <ul className="mt-1.5 space-y-0.5">
               <li>
                 <Row
-                  icon={<span className="grid size-10 place-items-center rounded-full bg-paper-2">{Icon.eth}</span>}
+                  icon={<span className="grid size-10 place-items-center rounded-full bg-[linear-gradient(140deg,#7B8CF0,#4A5BD8)] text-white shadow-[inset_0_1px_0_rgba(255,255,255,.25)]">{Icon.eth}</span>}
                   title="Ether"
                   sub="Private"
                   right={
@@ -264,10 +269,10 @@ export function Home({
                   <motion.li key={a.hash} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04, duration: 0.4, ease }}>
                     <button type="button" onClick={() => openLink(explorerTx(a.hash))} className="w-full text-left">
                       <Row
-                        icon={<span className="grid size-10 place-items-center rounded-[13px] bg-paper-2">{activityIcon(a)}</span>}
+                        icon={<ActivityBadge a={a} />}
                         title={activityTitle(a)}
                         sub={when(a.at)}
-                        right={<span className="text-[15px] tabular">{a.kind === 'add' || a.incoming ? '+' : '−'}{mask(a.amount)} {a.symbol ?? 'ETH'}</span>}
+                        right={<span className={cn('text-[15px] tabular', activityTone(a))}>{activitySign(a)}{mask(a.amount)} {a.symbol ?? 'ETH'}</span>}
                       />
                     </button>
                   </motion.li>

@@ -57,6 +57,41 @@ export const activityTitle = (a: Activity) =>
   : `Sold ${a.symbol && a.symbol !== 'ETH' ? `${a.symbol} ` : ''}privately`
 export const activityIcon = (a: Activity) => (a.kind === 'add' ? Icon.plus : a.kind === 'send' ? Icon.send : Icon.trade)
 
+// Each kind of activity has its own colour and sign, so a glance tells them apart.
+const ICON_PATH: Record<Activity['kind'], string> = {
+  add: 'M12 4v11M7 10.5 12 15.5l5-5M5 20h14', // in
+  send: 'M7 17 17 7M9 7h8v8', // out
+  buy: 'M17 7 7 17M15 17H7V9', // in, bought
+  sell: 'M7 17 17 7M9 7h8v8', // out, sold
+  order: 'M12 7.5V12l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z', // waiting on a price
+}
+const TINT: Record<Activity['kind'], [string, string]> = {
+  add: ['#2F8A57', 'rgba(47,138,87,.13)'],
+  send: ['#D0573A', 'rgba(208,87,58,.12)'],
+  buy: ['#3767D6', 'rgba(55,103,214,.12)'],
+  sell: ['#8655CF', 'rgba(134,85,207,.12)'],
+  order: ['#B7832F', 'rgba(183,131,47,.15)'],
+}
+export function ActivityBadge({ a }: { a: Activity }) {
+  const [fg, bg] = TINT[a.kind]
+  return (
+    <span className="relative grid size-10 shrink-0 place-items-center rounded-[13px]" style={{ background: bg, color: fg }}>
+      <svg viewBox="0 0 24 24" className="size-[21px]" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d={ICON_PATH[a.kind]} />
+      </svg>
+      {(a.kind === 'buy' || a.kind === 'sell' || a.kind === 'send') && (
+        // private: a small lock on every trade and send
+        <span className="absolute -right-1 -bottom-1 grid size-[17px] place-items-center rounded-full bg-paper">
+          <svg viewBox="0 0 24 24" className="size-[11px]" fill="none" stroke="#16171B" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+        </span>
+      )}
+    </span>
+  )
+}
+/** Money in shows green with a plus; money out stays ink with a minus. */
+export const activitySign = (a: Activity) => (a.kind === 'add' || a.incoming ? '+' : '−')
+export const activityTone = (a: Activity) => (a.kind === 'add' || a.incoming ? 'text-[#2F8A57]' : '')
+
 export function ActivityTab({ account, onOpen }: { account: Acct; onOpen: (a: Activity) => void }) {
   const [filter, setFilter] = useState(0)
   const all = loadActivity(account)
@@ -101,13 +136,13 @@ export function ActivityTab({ account, onOpen }: { account: Acct; onOpen: (a: Ac
               {items.map((a) => (
                 <li key={a.hash}>
                   <motion.button type="button" whileTap={{ scale: 0.985 }} onClick={() => (tap('light'), onOpen(a))} className="flex w-full items-center gap-3.5 rounded-[18px] px-1 py-2.5 text-left active:bg-paper-2/60">
-                    <span className="grid size-10 place-items-center rounded-[13px] bg-paper-2">{activityIcon(a)}</span>
+                    <ActivityBadge a={a} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[15.5px]">{activityTitle(a)}</span>
                       <span className="block text-[12.5px] text-muted">{new Date(a.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
                     </span>
-                    <span className="text-[15px] tabular">
-                      {a.kind === 'add' || a.incoming ? '+' : '−'}
+                    <span className={cn('text-[15px] tabular', activityTone(a))}>
+                      {activitySign(a)}
                       {a.amount} {a.symbol ?? 'ETH'}
                     </span>
                   </motion.button>
