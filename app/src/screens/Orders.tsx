@@ -10,6 +10,9 @@ import { notify, openLink, tap, inTelegram, backToChat, oneTap } from '@/lib/tel
 import { LISTED } from '@/lib/config'
 import { Avatar } from './Trade'
 
+// Smallest order the watcher takes, in ETH wei (relayer/src/orders.js MIN_ORDER_WEI)
+const MIN_ORDER_WEI = 200_000_000_000_000n
+
 const STEPS: [Stage, string][] = [
   ['preparing', 'Getting ready'],
   ['proving', 'Making your proof on this phone'],
@@ -98,7 +101,10 @@ export function OrderSheet({
     }
   }, [amount, tooMuch, kind, pct, token])
 
-  const ready = amount !== null && !tooMuch && plan !== null && plan !== 'loading'
+  // the watcher takes orders worth at least 0.0002 ETH (paid, or what a sale returns)
+  const worth = k.side === 'buy' ? amount : plan && plan !== 'loading' ? plan.expected : null
+  const tooSmall = worth !== null && worth < MIN_ORDER_WEI
+  const ready = amount !== null && !tooMuch && !tooSmall && plan !== null && plan !== 'loading'
   // while new terms load, the last ones stay on screen, faded, instead of flashing
   const lastPlan = useRef<Plan | null>(null)
   if (plan && plan !== 'loading') lastPlan.current = plan
@@ -287,9 +293,10 @@ export function OrderSheet({
 
           {shown && k.side === 'sell' && !k.up && (
             <p className="mt-2.5 px-1 text-[12.5px] leading-relaxed text-muted">
-              It sells once {token.symbol} has stayed at or below {money(shown.triggerPrice, usd)} for about two minutes. In a fast market it can sell lower, down to the guaranteed amount.
+              It sells once {token.symbol} has stayed at or below {money(shown.triggerPrice, usd)} for about two minutes, and only when the pool is deep enough to take it. Our watcher runs both checks today, not yet the contract. In a fast market it can sell lower, down to the guaranteed amount.
             </p>
           )}
+          {tooSmall && !error && <p className="mt-3 text-[13.5px] text-danger">Orders start at 0.0002 ETH.</p>}
           {error && <p className="mt-3 text-[13.5px] text-danger">{error}</p>}
           <Button className="mt-5" disabled={!ready} onClick={go}>
             {`Place ${k.label.toLowerCase()} privately`}
