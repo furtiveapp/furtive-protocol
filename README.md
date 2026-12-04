@@ -32,6 +32,19 @@ Everyone's money sits in one shared vault as private notes. To trade or withdraw
 
 The verifier carries the key from the [Furtive ceremony](https://github.com/furtiveapp/furtive-ceremony): 9 contributions, sealed with drand round 6693446, final key sha256 `5ac3145e815c84f5b581a39d93b993ca2f3f62517306c955dac32ab417c8d5e0`. Earlier vaults are retired and listed, with their rescue pages, at [furtive.app/changelog](https://furtive.app/changelog).
 
+## $FURTIVE token (Robinhood Chain mainnet)
+
+| | |
+|---|---|
+| Contract | [`0x61529dF7672D8aCaBb50cBb260978be4dD7C5c59`](https://robinhoodchain.blockscout.com/address/0x61529dF7672D8aCaBb50cBb260978be4dD7C5c59?tab=contract) |
+| Source | Verified on the explorer as `PonsV2LauncherToken` |
+| Supply | 1,000,000,000, created once at launch |
+| Launch | Pons, paired with ETH, liquidity locked in a Uniswap v4 pool |
+
+The token was deployed by Pons's launch factory, so its code is Pons's and is not part of this repository. Its source is public and verified on the explorer. It is a standard OpenZeppelin ERC-20 with `burn` and `burnFrom`, plus read-only token details (name, logo, socials). It has no owner or admin functions, no mint after launch, no pause, no blacklist and no transfer tax. You can check the match against Pons's own verified [PonsV2LaunchDeployer](https://robinhoodchain.blockscout.com/address/0x28d15A7238B814f5b04E7a5F87aC498ba511f199?tab=contract), which contains the same `PonsV2LauncherToken` source.
+
+The token never touches the vault. Each week, 30% of Furtive's fees buy $FURTIVE and send it to `0x000000000000000000000000000000000000dEaD`; every burn is listed with its transaction at [furtive.app/token](https://furtive.app/token). The only official address is the one published there.
+
 ## Build
 
 ```
