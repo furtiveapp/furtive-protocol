@@ -201,7 +201,7 @@ export function Receipt({ a, onBack }: { a: Activity; onBack: () => void }) {
 
 // ───────────────────────────────────────────────────────────────── account
 
-export function AccountTab({ address, holdings, onPrivacy, onPhrase, onSignOut, onOrders }: { address: string; holdings: { address: string; symbol: string }[]; onPrivacy: () => void; onPhrase: () => void; onSignOut: () => void; onOrders: () => void }) {
+export function AccountTab({ address, holdings, onPrivacy, onPhrase, onSignOut, onOrders, onFurtive }: { address: string; holdings: { address: string; symbol: string }[]; onPrivacy: () => void; onPhrase: () => void; onSignOut: () => void; onOrders: () => void; onFurtive: () => void }) {
   const [alerts, setAlertsOn] = useState(() => {
     try {
       return localStorage.getItem('furtive.alerts') === '1'
@@ -302,6 +302,10 @@ export function AccountTab({ address, holdings, onPrivacy, onPhrase, onSignOut, 
 
       <Group title="Privacy">
         <Item icon={IconShield} title="How your privacy works" sub="What Furtive hides, and what it cannot" onClick={onPrivacy} />
+      </Group>
+
+      <Group title="Token">
+        <Item title="$FURTIVE" sub="Live figures, Founding Holders and the official contract" onClick={onFurtive} />
       </Group>
 
       <Group title="Network">

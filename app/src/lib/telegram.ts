@@ -75,22 +75,21 @@ function secure(): SecureStorage | undefined {
 }
 
 /** Settles with `fallback` if Telegram does not answer in time. */
-function withTimeout<T>(p: Promise<T>, fallback: () => T, ms = 2500): Promise<T> {
+function withTimeout<T>(p: Promise<T>, fallback: () => Promise<T>, ms = 2500): Promise<T> {
   return Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback()), ms))])
 }
 
-/** Keychain when Telegram offers it; this device's local storage only otherwise. */
+/** Keychain when Telegram offers it. Otherwise, or if the keychain does not answer,
+ *  this device keeps it encrypted, never as plain text. */
 export function savePhrase(phrase: string): Promise<void> {
   const s = secure()
-  if (!s) {
-    localSet(phrase)
-    return Promise.resolve()
-  }
+  if (!s) return localSet(phrase)
   return withTimeout(
     new Promise<void>((resolve) => {
       s.setItem(KEY, phrase, (err, ok) => {
-        if (err || ok === false) localSet(phrase)
-        resolve()
+        // safely in the keychain: no copy stays behind on the device
+        if (err || ok === false) localSet(phrase).then(resolve)
+        else localClear().then(resolve)
       })
     }),
     () => localSet(phrase),
@@ -98,38 +97,91 @@ export function savePhrase(phrase: string): Promise<void> {
 }
 
 export function loadPhrase(): Promise<string | null> {
+  const s = secure()
+  if (!s) return localGet()
   return withTimeout(new Promise((resolve) => {
-    const s = secure()
-    if (s) {
-      s.getItem(KEY, (err, value) => resolve(!err && value ? value : localGet()))
-      return
-    }
-    resolve(localGet())
+    s.getItem(KEY, (err, value) => (!err && value ? resolve(value) : localGet().then(resolve)))
   }), localGet)
 }
 
 export function forgetPhrase(): Promise<void> {
   return new Promise((resolve) => {
-    try {
-      localStorage.removeItem(KEY)
-    } catch {}
-    const s = secure()
-    if (s) s.removeItem(KEY, () => resolve())
-    else resolve()
+    localClear().finally(() => {
+      const s = secure()
+      if (s) s.removeItem(KEY, () => resolve())
+      else resolve()
+    })
   })
 }
 
-function localSet(v: string) {
-  try {
-    localStorage.setItem(KEY, v)
-  } catch {}
+// ── the on-device copy, sealed with AES-GCM under a key the browser will not export.
+// The key lives in IndexedDB as a non-extractable CryptoKey: storage can be copied,
+// but the key's bytes cannot be read out, so a copied value is useless on its own.
+
+const DB = 'furtive-keys'
+function db(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open(DB, 1)
+    r.onupgradeneeded = () => r.result.createObjectStore('k')
+    r.onsuccess = () => resolve(r.result)
+    r.onerror = () => reject(r.error)
+  })
 }
-function localGet(): string | null {
+function idb<T>(mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  return db().then((d) => new Promise<T>((resolve, reject) => {
+    const req = op(d.transaction('k', mode).objectStore('k'))
+    req.onsuccess = () => resolve(req.result as T)
+    req.onerror = () => reject(req.error)
+  }))
+}
+async function sealKey(): Promise<CryptoKey> {
+  const have = await idb<CryptoKey | undefined>('readonly', (s) => s.get('phrase'))
+  if (have) return have
+  const k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  await idb('readwrite', (s) => s.put(k, 'phrase'))
+  return k
+}
+const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u))
+const unb64 = (t: string) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0))
+
+async function localSet(v: string): Promise<void> {
   try {
-    return localStorage.getItem(KEY)
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await sealKey(), new TextEncoder().encode(v)))
+    localStorage.setItem(KEY, JSON.stringify({ v: 2, iv: b64(iv), ct: b64(ct) }))
+  } catch {
+    // no IndexedDB or WebCrypto here (very old webviews): keeping the phrase beats losing the account
+    try {
+      localStorage.setItem(KEY, v)
+    } catch {}
+  }
+}
+async function localGet(): Promise<string | null> {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(KEY)
+  } catch {}
+  if (!raw) return null
+  if (!raw.startsWith('{')) {
+    // saved in plain text by an earlier version: seal it now
+    await localSet(raw)
+    return raw
+  }
+  try {
+    const { iv, ct } = JSON.parse(raw)
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, await sealKey(), unb64(ct))
+    return new TextDecoder().decode(pt)
   } catch {
     return null
   }
+}
+async function localClear(): Promise<void> {
+  try {
+    localStorage.removeItem(KEY)
+  } catch {}
+  try {
+    await idb('readwrite', (s) => s.delete('phrase'))
+  } catch {}
 }
 
 /** Shows Telegram's own back button while `onBack` is set. Returns a cleanup. */

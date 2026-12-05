@@ -45,5 +45,7 @@
       "retiredAt": "2026-12-02",
       "note": "development proving key; funds left here can be withdrawn with the rescue tool by entering this vault address"
     }
-  ]
+  ],
+  "FurtiveFiller": "0x58327038B4963Dc904BA8C1878A2BAb5886D3643",
+  "fillerDeployedAt": "2026-12-05"
 }

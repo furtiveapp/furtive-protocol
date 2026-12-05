@@ -172,7 +172,8 @@ export async function placeOrder(
   const expiry = Math.floor(Date.now() / 1000) + o.expiresIn
   // only the order-watcher may fill it, through our adapter, along this one pool
   const info = await relayerInfo()
-  const filler = info.watcher || info.relayer
+  // the guarded filler contract when the relayer offers it: it fills only when the chain shows the order is due
+  const filler = info.filler || info.watcher || info.relayer
   if (!filler) throw new Error(info.error || 'The order watcher is not reachable right now.')
   const prep = await prepareOrder(account, {
     assetIn, amount: o.amount, assetOut, minOut: o.plan.minOut, expiry,

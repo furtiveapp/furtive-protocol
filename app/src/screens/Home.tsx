@@ -1,4 +1,5 @@
 import { useCallback, useRef, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { furtiveStats, type FurtiveStats } from '@/lib/furtive-token'
 import { AnimatePresence, motion } from 'motion/react'
 import qrcode from 'qrcode-generator'
 import type { Account } from '@sdk/wallet.mjs'
@@ -6,6 +7,7 @@ import { Action, Button, Check, Icon, Peeker, Screen, Sheet, Spinner, Ticker, ea
 import { CHAIN, GAS_RESERVE, PREVIOUS_VAULT, RELAYER_URL, explorerTx } from '@/lib/config'
 import { addFunds, depositable, leftInPreviousVault, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
 import { eth, parseAmount, short } from '@/lib/format'
+import { privacyCheck } from '@/lib/privacy'
 import { notify, openLink, pasteText, tap, telegramBack } from '@/lib/telegram'
 import { checkToken, findToken, units, type Check as TokenCheck, type Token } from '@/lib/market'
 import { ActivityBadge, activitySign, activityTitle, activityTone } from './Tabs'
@@ -27,6 +29,7 @@ export function Home({
   onSignOut,
   onSeeAll,
   onOrder,
+  onFurtive,
 }: {
   account: Account
   phrase: string
@@ -37,6 +40,7 @@ export function Home({
   onSignOut: () => void
   onSeeAll: () => void
   onOrder?: (t: Token) => void
+  onFurtive?: () => void
 }) {
   const [sheet, setSheet] = useState<SheetName>(null)
   const [price, setPrice] = useState<number | null>(null)
@@ -282,6 +286,7 @@ export function Home({
           </>
         )}
         {error && <p className="mt-5 text-[13.5px] text-muted">{friendly(error)}</p>}
+        {onFurtive && <FurtiveRow onOpen={onFurtive} />}
       </div>
 
       <Sheet open={sheet === 'trade'} onClose={close} locked={tradeLocked}>
@@ -292,6 +297,20 @@ export function Home({
       </Sheet>
       <SendSheetHost open={sheet === 'send'} account={account} wallet={wallet} price={price} onClose={close} />
     </Screen>
+  )
+}
+
+/** The way to $FURTIVE from Home: one quiet row, like Holdings and Recent. */
+function FurtiveRow({ onOpen }: { onOpen: () => void }) {
+  const [st, setSt] = useState<FurtiveStats | null>(null)
+  useEffect(() => {
+    furtiveStats().then(setSt).catch(() => {})
+  }, [])
+  const sub = [st?.burnedPct != null && `${st.burnedPct.toFixed(2)}% burned`, st?.founding != null && `${st.founding} Founding Holders`].filter(Boolean).join(' · ') || 'The token of Furtive'
+  return (
+    <motion.button type="button" whileTap={{ scale: 0.98 }} onClick={() => (tap('light'), onOpen())} className="mt-6 w-full text-left">
+      <Row icon={<img src="/token-logo.png" alt="" className="size-10 rounded-full" />} title="$FURTIVE" sub={sub} right={<span className="text-muted-ink">{Icon.chevron}</span>} />
+    </motion.button>
   )
 }
 
@@ -524,6 +543,12 @@ function SendSheet({ account, wallet, price, onLock, onDone }: { account: Accoun
   const validTo = /^0x[0-9a-fA-F]{40}$/.test(to.trim())
   const tooMuch = amount !== null && amount > balance
   const ready = amount !== null && !tooMuch && validTo
+  // what this phone added, from its own activity log: the check never leaves the device
+  const adds = useMemo(
+    () => loadActivity(account).flatMap((a) => (a.kind === 'add' && !a.incoming ? [{ amount: parseAmount(a.amount.replace(/,/g, '')) ?? 0n, at: a.at }] : [])),
+    [account],
+  )
+  const risks = ready ? privacyCheck({ amount, to: to.trim(), depositAddress: wallet.depositAddress, adds }) : []
 
   const send = async () => {
     if (!amount) return
@@ -649,10 +674,28 @@ function SendSheet({ account, wallet, price, onLock, onDone }: { account: Accoun
         </motion.button>
       </div>
       <p className={cn('mt-2 text-[12.5px]', to && !validTo ? 'text-danger' : 'text-muted-ink')}>{to && !validTo ? 'That is not a Robinhood Chain address.' : 'A fresh wallet keeps it the most private.'}</p>
+      <AnimatePresence initial={false}>
+        {risks.length > 0 && (
+          <motion.div key="risks" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden">
+            <div className="mt-4 rounded-[18px] bg-[#B7832F]/10 px-4 py-3.5">
+              <p className="flex items-center gap-2 text-[12.5px] font-medium uppercase tracking-[0.12em] text-[#8A6220]">
+                <span className="size-1.5 rounded-full bg-[#B7832F]" />
+                Privacy check
+              </p>
+              {risks.map((r) => (
+                <div key={r.kind} className="mt-2.5">
+                  <p className="text-[14.5px] font-medium tracking-[-0.01em]">{r.title}</p>
+                  <p className="mt-0.5 text-[13.5px] leading-relaxed text-muted">{r.detail}</p>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {error && <p className="mt-3 text-[13.5px] text-danger">{error}</p>}
 
       <Button className="mt-5" disabled={!ready} onClick={send}>
-        Send privately
+        {risks.length ? 'Send anyway' : 'Send privately'}
       </Button>
     </div>
   )

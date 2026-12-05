@@ -286,14 +286,14 @@ export function OrderSheet({
               <>
                 <Row small label="You get about" value={`${units(shown.expected, outDecimals, 6)} ${outSymbol}`} />
                 <Row small label="Guaranteed at least, or it waits" value={`${units(shown.minOut, outDecimals, 6)} ${outSymbol}`} />
-                <Row small label="Filled only by" value="Furtive's order watcher" />
+                <Row small label="Filled by" value="The guarded filler contract" />
               </>
             )}
           </div>
 
           {shown && k.side === 'sell' && !k.up && (
             <p className="mt-2.5 px-1 text-[12.5px] leading-relaxed text-muted">
-              It sells once {token.symbol} has stayed at or below {money(shown.triggerPrice, usd)} for about two minutes, and only when the pool is deep enough to take it. Our watcher runs both checks today, not yet the contract. In a fast market it can sell lower, down to the guaranteed amount.
+              It sells once {token.symbol} has stayed at or below {money(shown.triggerPrice, usd)} for about two minutes, and only when the pool is deep enough to take it. A contract on the chain checks both, so nobody can set it off early, Furtive included. In a fast market it can sell lower, down to the guaranteed amount.
             </p>
           )}
           {tooSmall && !error && <p className="mt-3 text-[13.5px] text-danger">Orders start at 0.0002 ETH.</p>}

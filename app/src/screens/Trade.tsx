@@ -465,7 +465,7 @@ function Ticket({
         {check?.verdict === 'skip' && side === 'buy' ? 'Blocked for your safety' : side === 'buy' ? `Buy ${token.symbol} privately` : `Sell ${token.symbol} privately`}
       </Button>
       )}
-      <p className="mt-2.5 text-center text-[12.5px] text-muted-ink">0.3% Furtive fee is included in the price.</p>
+      <p className="mt-2.5 text-center text-[12.5px] text-muted-ink">0.3% Furtive fee is included. On mainnet, 30% of it buys back and burns $FURTIVE.</p>
       {onOrder && (
         <button type="button" onClick={() => (tap('light'), onOrder(token))} className="mx-auto mt-4 block py-1.5 text-[14px] font-medium text-ink underline decoration-ink/30 underline-offset-4">
           Set an order instead

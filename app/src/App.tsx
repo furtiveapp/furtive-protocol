@@ -11,6 +11,7 @@ import { Welcome, Backup, Restore } from '@/screens/Onboarding'
 import { Home } from '@/screens/Home'
 import { Discover } from '@/screens/Discover'
 import { TokenPage } from '@/screens/TokenPage'
+import { FurtivePage } from '@/screens/FurtivePage'
 import { TradeSheet } from '@/screens/Trade'
 import { HeldPicker, OrderSheet, OrdersList } from '@/screens/Orders'
 import { loadOrders, syncOrders, type OrderKind } from '@/lib/orders'
@@ -28,6 +29,7 @@ type Page =
   | { kind: 'add' }
   | { kind: 'phrase' }
   | { kind: 'signout' }
+  | { kind: 'furtive' }
 
 export default function App() {
   const [view, setView] = useState<View>('loading')
@@ -208,6 +210,7 @@ export default function App() {
             {page.kind === 'token' && <TokenPage pool={page.pool} onBack={pop} onTrade={(token) => push({ kind: 'trade', token })} />}
             {page.kind === 'receipt' && <Receipt a={page.activity} onBack={pop} />}
             {page.kind === 'privacy' && <PrivacyPage onBack={pop} />}
+            {page.kind === 'furtive' && <FurtivePage onBack={pop} />}
             {page.kind === 'add' && (
               <Screen>
                 <TopBar onBack={pop} />
@@ -270,11 +273,11 @@ export default function App() {
         ) : (
           <motion.div key={`tab-${tab}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25, ease }} className="mx-auto min-h-svh max-w-[460px]">
             {tab === 'home' && (
-              <Home account={account} phrase={phrase} wallet={wallet} loading={loading} error={error} onRefresh={refresh} onSignOut={() => push({ kind: 'signout' })} onSeeAll={() => setTab('activity')} onOrder={(token) => push({ kind: 'order', token })} />
+              <Home account={account} phrase={phrase} wallet={wallet} loading={loading} error={error} onRefresh={refresh} onSignOut={() => push({ kind: 'signout' })} onSeeAll={() => setTab('activity')} onOrder={(token) => push({ kind: 'order', token })} onFurtive={() => push({ kind: 'furtive' })} />
             )}
             {tab === 'discover' && <Discover onOpen={(pool) => push({ kind: 'token', pool })} onOpenTest={(token) => push({ kind: 'trade', token })} />}
             {tab === 'activity' && <ActivityTab account={account} onOpen={(activity) => push({ kind: 'receipt', activity })} />}
-            {tab === 'account' && <AccountTab address={wallet?.depositAddress ?? ''} holdings={held.map(({ address, symbol }) => ({ address, symbol }))} onPrivacy={() => push({ kind: 'privacy' })} onPhrase={() => push({ kind: 'phrase' })} onSignOut={() => push({ kind: 'signout' })} onOrders={() => push({ kind: 'orders' })} />}
+            {tab === 'account' && <AccountTab address={wallet?.depositAddress ?? ''} holdings={held.map(({ address, symbol }) => ({ address, symbol }))} onPrivacy={() => push({ kind: 'privacy' })} onPhrase={() => push({ kind: 'phrase' })} onSignOut={() => push({ kind: 'signout' })} onOrders={() => push({ kind: 'orders' })} onFurtive={() => push({ kind: 'furtive' })} />}
           </motion.div>
         )}
       </AnimatePresence>
