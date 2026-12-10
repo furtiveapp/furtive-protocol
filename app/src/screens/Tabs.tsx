@@ -2,10 +2,11 @@ import { useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Account as Acct } from '@sdk/wallet.mjs'
 import { Button, Icon, Peeker, Screen, TopBar, spring, cn } from '@/components/ui'
-import { explorerTx } from '@/lib/config'
+import { IS_MAINNET, explorerTx, ORDERS_ON } from '@/lib/config'
 import { loadActivity, setAlerts, type Activity } from '@/lib/furtive'
 import { short } from '@/lib/format'
 import { initData, openLink, tap, oneTap, setOneTap } from '@/lib/telegram'
+import { APP_URL, useInstall } from '@/lib/install'
 
 // ───────────────────────────────────────────────────────────────── tab bar
 
@@ -201,7 +202,7 @@ export function Receipt({ a, onBack }: { a: Activity; onBack: () => void }) {
 
 // ───────────────────────────────────────────────────────────────── account
 
-export function AccountTab({ address, holdings, onPrivacy, onPhrase, onSignOut, onOrders, onFurtive }: { address: string; holdings: { address: string; symbol: string }[]; onPrivacy: () => void; onPhrase: () => void; onSignOut: () => void; onOrders: () => void; onFurtive: () => void }) {
+export function AccountTab({ address, holdings, onPrivacy, onPhrase, onSignOut, onOrders, onFurtive, onBeta }: { address: string; holdings: { address: string; symbol: string }[]; onPrivacy: () => void; onPhrase: () => void; onSignOut: () => void; onOrders: () => void; onFurtive: () => void; onBeta: () => void }) {
   const [alerts, setAlertsOn] = useState(() => {
     try {
       return localStorage.getItem('furtive.alerts') === '1'
@@ -267,14 +268,16 @@ export function AccountTab({ address, holdings, onPrivacy, onPhrase, onSignOut, 
           <span className="font-sans text-[12px] text-muted">{copied ? 'Copied' : Icon.copy}</span>
         </motion.button>
         <p className="mt-3 flex items-center gap-3 text-[12.5px] text-muted">
-          <span className="flex items-center gap-1.5"><span className="size-1.5 rounded-full bg-[#3F8F5E]" />Keys on this phone</span>
+          <span className="flex items-center gap-1.5"><span className="size-1.5 rounded-full bg-[#3F8F5E]" />Keys on this device</span>
           <span className="flex items-center gap-1.5"><span className="size-1.5 rounded-full bg-[#3F8F5E]" />Nobody else holds it</span>
         </p>
       </section>
 
+      <InstallGroup />
+
       {/* Trading */}
       <Group title="Trading">
-        <Item title="Orders" sub="Limit buys, stop-losses and take profits" onClick={onOrders} />
+        {ORDERS_ON ? <Item title="Orders" sub="Limit buys, stop-losses and take profits" onClick={onOrders} /> : <Item title="Orders" sub="Limit buys and stop-losses arrive in the beta soon" />}
       </Group>
 
       {/* Security */}
@@ -304,12 +307,16 @@ export function AccountTab({ address, holdings, onPrivacy, onPhrase, onSignOut, 
         <Item icon={IconShield} title="How your privacy works" sub="What Furtive hides, and what it cannot" onClick={onPrivacy} />
       </Group>
 
+      <Group title="Mainnet">
+        <Item title="Mainnet beta" sub="Burn to enter as a Founding Holder, or use an invite code" onClick={onBeta} />
+      </Group>
+
       <Group title="Token">
         <Item title="$FURTIVE" sub="Live figures, Founding Holders and the official contract" onClick={onFurtive} />
       </Group>
 
       <Group title="Network">
-        <Item icon={IconChain} title="Robinhood Chain" sub="Testnet" right={<span className="flex items-center gap-1.5 text-[12.5px] text-muted"><span className="size-1.5 rounded-full bg-[#3F8F5E]" />Live</span>} />
+        <Item icon={IconChain} title="Robinhood Chain" sub={IS_MAINNET ? 'Mainnet beta' : 'Testnet'} right={<span className="flex items-center gap-1.5 text-[12.5px] text-muted"><span className="size-1.5 rounded-full bg-[#3F8F5E]" />Live</span>} />
       </Group>
 
       {/* Community */}
@@ -333,9 +340,45 @@ export function AccountTab({ address, holdings, onPrivacy, onPhrase, onSignOut, 
         <button type="button" onClick={() => (tap('light'), onSignOut())} className="rounded-full px-4 py-2 text-[14px] font-medium text-danger">
           Sign out of this phone
         </button>
-        <p className="text-[11.5px] text-muted-ink">Furtive 0.1 on testnet</p>
+        <p className="text-[11.5px] text-muted-ink">Furtive 0.1 on {IS_MAINNET ? 'mainnet beta' : 'testnet'}</p>
       </div>
     </div>
+  )
+}
+
+/** Furtive as an app of its own: an icon on the home screen or desktop, opening full screen. */
+function InstallGroup() {
+  const { way, install } = useInstall()
+  const [help, setHelp] = useState<string | null>(null)
+  if (way === 'installed') return null
+  const sub = {
+    telegram: 'Open Furtive in your browser and add it to your phone or computer',
+    prompt: 'Its own icon, opening full screen like any other app',
+    ios: 'Its own icon on your home screen, opening full screen',
+    menu: 'Its own icon, opening full screen like any other app',
+  }[way]
+  const onClick = async () => {
+    if (way === 'telegram') return openLink(`${APP_URL}/?net=${IS_MAINNET ? 'mainnet' : 'testnet'}`)
+    if (way === 'prompt') {
+      const ok = await install()
+      setHelp(ok ? 'Installed. Furtive is now on your home screen.' : null)
+      return
+    }
+    setHelp(
+      way === 'ios'
+        ? 'In Safari, tap the Share button, then Add to Home Screen.'
+        : "Open your browser's menu and choose Install app or Add to Home Screen.",
+    )
+  }
+  return (
+    <Group title="Get the app">
+      <Item title="Install Furtive" sub={sub} onClick={onClick} />
+      {way === 'telegram' ? (
+        <p className="px-1 pt-1 text-[12px] leading-relaxed text-muted-ink">Your account comes with you: sign in there with your 12 words and the same balance is waiting. Telegram keeps working as before.</p>
+      ) : help ? (
+        <p className="px-1 pt-1 text-[12px] leading-relaxed text-muted-ink">{help}</p>
+      ) : null}
+    </Group>
   )
 }
 

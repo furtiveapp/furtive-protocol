@@ -3,8 +3,8 @@ import { createPublicClient, createWalletClient, encodeAbiParameters, http, pars
 import { privateKeyToAccount } from 'viem/accounts'
 import { createNote } from '@sdk/core.mjs'
 import { sealNote, decoyNote, type Account } from '@sdk/wallet.mjs'
-import { readVault, findNotes, balances, type OwnedNote } from '@sdk/chain.mjs'
-import { CHAIN, VAULT, VAULT_FROM_BLOCK, PREVIOUS_VAULT, RELAYER_URL, ETH, GAS_RESERVE, ZK, ADAPTER } from './config'
+import { readVault, findNotes, balances, myTrades, type OwnedNote } from '@sdk/chain.mjs'
+import { CHAIN, VAULT, VAULT_FROM_BLOCK, PREVIOUS_VAULT, RELAYER_URL, ETH, GAS_RESERVE, ZK, ADAPTER, NETWORK, storeKey } from './config'
 import { POOL_KEY, type PoolKey } from './market'
 
 // Robinhood Chain makes a block about every quarter second, so look for results that often.
@@ -53,7 +53,11 @@ export async function depositable(depositBalance: bigint) {
   const [per, total] = await client.readContract({ address: VAULT, abi: VAULT_ABI, functionName: 'depositLimits', args: [ETH] })
   const held = await client.readContract({ address: VAULT, abi: VAULT_ABI, functionName: 'held', args: [ETH] })
   const room = total > held ? total - held : 0n
-  const free = depositBalance > GAS_RESERVE ? depositBalance - GAS_RESERVE : 0n
+  // keep back enough for the move's own fee at today's gas price, never less than the floor,
+  // so a busier network slows nothing down and a deposit never fails for want of gas
+  const gasPrice = await client.getGasPrice().catch(() => 0n)
+  const reserve = gasPrice * 1_000_000n > GAS_RESERVE ? gasPrice * 1_000_000n : GAS_RESERVE
+  const free = depositBalance > reserve ? depositBalance - reserve : 0n
   return [free, per, room].reduce((a, b) => (b < a ? b : a))
 }
 
@@ -71,6 +75,113 @@ export async function addFunds(account: Account, amount: bigint) {
   })
   await client.waitForTransactionReceipt({ hash })
   return hash
+}
+
+// ─────────────────────────────────────────── any token sent to the deposit address
+
+const ERC20_ABI = parseAbi([
+  'function balanceOf(address) view returns (uint256)',
+  'function allowance(address, address) view returns (uint256)',
+  'function approve(address, uint256) returns (bool)',
+  'function symbol() view returns (string)',
+  'function decimals() view returns (uint8)',
+])
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+const SPAN = 30_000n // the most blocks the public RPC searches in one request
+
+export type Arrived = { address: Address; symbol: string; decimals: number; amount: bigint }
+
+/**
+ * Every token sitting at the deposit address, other than ETH. Three ways in, so
+ * nothing is missed: tokens we know of are checked in one batch, recent transfers to
+ * the address are scanned (from where the last look stopped), and any address the
+ * person pasted is checked too.
+ */
+export async function arrivedTokens(depositAddress: Address, known: string[] = []): Promise<Arrived[]> {
+  const key = storeKey(`furtive.scan.${depositAddress}`)
+  let seen: string[] = []
+  let from = 0n
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || '{}')
+    seen = saved.tokens || []
+    from = BigInt(saved.block || 0)
+  } catch {}
+  const head = await client.getBlockNumber()
+  // at most ten spans back (about a day), newest first
+  if (head - from > SPAN * 10n) from = head - SPAN * 10n
+  const topic = `0x${depositAddress.slice(2).toLowerCase().padStart(64, '0')}` as `0x${string}`
+  const spans: [bigint, bigint][] = []
+  for (let to = head; to > from; to -= SPAN) spans.push([to - SPAN + 1n > from ? to - SPAN + 1n : from + 1n, to])
+  const logs = await Promise.all(
+    spans.map(([a, b]) => client.request({ method: 'eth_getLogs', params: [{ fromBlock: `0x${a.toString(16)}`, toBlock: `0x${b.toString(16)}`, topics: [TRANSFER, null, topic] }] } as any).catch(() => []) as Promise<{ address: string }[]>),
+  )
+  const found = new Set([...seen, ...known, ...logs.flat().map((l) => l.address)].map((a) => a.toLowerCase()))
+  found.delete(ETH.toLowerCase())
+  const list = [...found].map((a) => getAddress(a))
+  const amounts = await Promise.all(list.map((t) => client.readContract({ address: t, abi: ERC20_ABI, functionName: 'balanceOf', args: [depositAddress] }).catch(() => 0n)))
+  const held = list.map((address, i) => ({ address, amount: amounts[i] })).filter((t) => t.amount > 0n)
+  try {
+    // remember every token ever seen here, so a later look never misses one
+    localStorage.setItem(key, JSON.stringify({ block: head.toString(), tokens: [...new Set([...seen, ...logs.flat().map((l) => l.address.toLowerCase())])] }))
+  } catch {}
+  return Promise.all(
+    held.map(async (t) => {
+      const [symbol, decimals] = await Promise.all([
+        client.readContract({ address: t.address, abi: ERC20_ABI, functionName: 'symbol' }).catch(() => 'TOKEN'),
+        client.readContract({ address: t.address, abi: ERC20_ABI, functionName: 'decimals' }).catch(() => 18),
+      ])
+      return { ...t, symbol: String(symbol).slice(0, 12), decimals: Number(decimals) }
+    }),
+  )
+}
+
+/** Adds a pasted token address to the ones checked at the deposit address. */
+export function rememberToken(depositAddress: Address, token: Address) {
+  const key = storeKey(`furtive.scan.${depositAddress}`)
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || '{}')
+    saved.tokens = [...new Set([...(saved.tokens || []), token.toLowerCase()])]
+    localStorage.setItem(key, JSON.stringify(saved))
+  } catch {}
+}
+
+/**
+ * Moves a token from the deposit wallet into the vault as a private note. If the
+ * wallet has no ETH for the two small transactions, Furtive covers it first.
+ */
+export async function addTokenFunds(account: Account, token: Address, amount: bigint) {
+  const signer = privateKeyToAccount(account.depositKey)
+  const wallet = createWalletClient({ chain: CHAIN, transport: http(), account: signer })
+  const [per, total] = await client.readContract({ address: VAULT, abi: VAULT_ABI, functionName: 'depositLimits', args: [token] })
+  const held = await client.readContract({ address: VAULT, abi: VAULT_ABI, functionName: 'held', args: [token] })
+  const room = total > held ? total - held : 0n
+  const move = [amount, per, room].reduce((a, b) => (b < a ? b : a))
+  if (move <= 0n) throw new Error('The beta pool is full for this token right now. Try again later.')
+
+  const gasPrice = await client.getGasPrice()
+  const need = gasPrice * 1_000_000n * 2n
+  if ((await client.getBalance({ address: signer.address })) < need) {
+    const r = await fetch(`${RELAYER_URL}/gas`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: signer.address, token }) })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(j.error || 'Could not cover the gas right now. Send a little ETH to your deposit address.')
+    if (j.tx) await client.waitForTransactionReceipt({ hash: j.tx })
+  }
+  const allowance = await client.readContract({ address: token, abi: ERC20_ABI, functionName: 'allowance', args: [signer.address, VAULT] })
+  if (allowance < move) {
+    const ok = await wallet.writeContract({ address: token, abi: ERC20_ABI, functionName: 'approve', args: [VAULT, move] })
+    await client.waitForTransactionReceipt({ hash: ok })
+  }
+  const note = await createNote({ pk: account.pk, asset: token, amount: move })
+  const args = [token, move, note.npk, await sealNote(account.viewKey, note)] as const
+  // Rehearse it first. A token that skims a tax off every transfer arrives smaller than
+  // the note says, and a note that does not match can never be spent: refuse those here,
+  // before anything moves, rather than lose the tokens.
+  const { result } = await client.simulateContract({ address: VAULT, abi: VAULT_ABI, functionName: 'deposit', args, account: signer })
+  if (result[0] !== note.commitment) throw new Error('This token takes a cut of every transfer, so the vault cannot hold it safely. It stays at your deposit address, which only you control.')
+  const hash = await wallet.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: 'deposit', args })
+  const receipt = await client.waitForTransactionReceipt({ hash })
+  if (receipt.status !== 'success') throw new Error('The move did not go through. Your token is still at your deposit address.')
+  return { hash, amount: move }
 }
 
 /** Picks at most two notes that cover `amount`, largest first. */
@@ -154,6 +265,11 @@ async function vault(fresh = false) {
   return lastVault
 }
 const TREE_SIZE_ABI = parseAbi(['function treeSize() view returns (uint256)'])
+
+/** This account's trades (transaction and output-note key), for the Founding Holder rebate. */
+export async function ownTrades(account: Account) {
+  return myTrades(account, await vault())
+}
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? x.toString() : x)))
 
@@ -314,13 +430,13 @@ export function trade(
 
 // ──────────────────────────────────────────────────────────── Telegram alerts
 
-const BOT = 'https://furtive-bot.furtivehq.workers.dev'
+export const BOT = 'https://furtive-bot.furtivehq.workers.dev'
 /**
  * Turns Heads up alerts on or off. Sends only the token addresses and symbols you
  * hold, signed by Telegram so the bot knows which chat to message. No wallet, no amounts.
  */
 export async function setAlerts(on: boolean, tokens: { address: string; symbol: string }[], signed: string) {
-  const r = await fetch(`${BOT}/alerts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ initData: signed, on, tokens }) })
+  const r = await fetch(`${BOT}/alerts`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ initData: signed, on, tokens, network: NETWORK }) })
   const j = await r.json()
   if (j.error) throw new Error(j.error)
   return j as { on: boolean; watching?: number }
@@ -373,7 +489,7 @@ export type Activity = {
 }
 
 /** What this phone has done, newest first. Kept on the device only. */
-const activityKey = (account: Account) => `furtive.activity.${account.pk.toString(16).slice(0, 16)}`
+const activityKey = (account: Account) => storeKey(`furtive.activity.${account.pk.toString(16).slice(0, 16)}`)
 export function loadActivity(account: Account): Activity[] {
   try {
     return JSON.parse(localStorage.getItem(activityKey(account)) || '[]')

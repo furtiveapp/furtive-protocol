@@ -11,7 +11,7 @@ import { encodeAbiParameters, getAddress, keccak256, parseAbi, toHex, type Addre
 import type { Account } from '@sdk/wallet.mjs'
 import type { OwnedNote } from '@sdk/chain.mjs'
 import { prepareOrder, TRIGGER } from '@sdk/orders.mjs'
-import { ADAPTER, ETH, POOL_MANAGER, RELAYER_URL, VAULT } from './config'
+import { ADAPTER, ETH, POOL_MANAGER, RELAYER_URL, VAULT, storeKey } from './config'
 import { client, logActivity, privateTx, relayerInfo, type Stage } from './furtive'
 import { POOL_KEY, quote, units, type PoolKey, type Token } from './market'
 
@@ -122,7 +122,7 @@ export type SavedOrder = {
   noted?: boolean
 }
 
-const key = (a: Account) => `furtive.orders.${a.pk.toString(16).slice(0, 16)}`
+const key = (a: Account) => storeKey(`furtive.orders.${a.pk.toString(16).slice(0, 16)}`)
 const json = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? x.toString() : x))
 
 export function loadOrders(a: Account): SavedOrder[] {

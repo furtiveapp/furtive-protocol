@@ -4,8 +4,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import qrcode from 'qrcode-generator'
 import type { Account } from '@sdk/wallet.mjs'
 import { Action, Button, Check, Icon, Peeker, Screen, Sheet, Spinner, Ticker, ease, spring, cn } from '@/components/ui'
-import { CHAIN, GAS_RESERVE, PREVIOUS_VAULT, RELAYER_URL, explorerTx } from '@/lib/config'
-import { addFunds, depositable, leftInPreviousVault, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
+import { CHAIN, GAS_RESERVE, IS_MAINNET, LISTED, PREVIOUS_VAULT, RELAYER_URL, explorerTx } from '@/lib/config'
+import { addFunds, addTokenFunds, arrivedTokens, rememberToken, depositable, type Arrived, leftInPreviousVault, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
 import { eth, parseAmount, short } from '@/lib/format'
 import { privacyCheck } from '@/lib/privacy'
 import { notify, openLink, pasteText, tap, telegramBack } from '@/lib/telegram'
@@ -30,6 +30,7 @@ export function Home({
   onSeeAll,
   onOrder,
   onFurtive,
+  onBeta,
 }: {
   account: Account
   phrase: string
@@ -41,6 +42,7 @@ export function Home({
   onSeeAll: () => void
   onOrder?: (t: Token) => void
   onFurtive?: () => void
+  onBeta?: () => void
 }) {
   const [sheet, setSheet] = useState<SheetName>(null)
   const [price, setPrice] = useState<number | null>(null)
@@ -130,10 +132,10 @@ export function Home({
         <div aria-hidden className="pointer-events-none absolute inset-0 rounded-[34px] shadow-[inset_0_1px_0_rgba(255,255,255,.08)]" />
         <header className="relative flex h-10 items-center justify-between">
           <span className="text-[17px] font-medium tracking-[-0.03em]">furtive</span>
-          <span className="flex items-center gap-1.5 rounded-full bg-paper/10 px-2.5 py-1 text-[12px] text-paper/80 backdrop-blur">
-            <motion.span className="size-1.5 rounded-full bg-[#5DBB83]" animate={{ opacity: loading ? [1, 0.3, 1] : 1 }} transition={{ duration: 1, repeat: loading ? Infinity : 0 }} />
-            Testnet
-          </span>
+          <button type="button" onClick={() => onBeta && (tap('light'), onBeta())} aria-label={IS_MAINNET ? 'On mainnet. Change network' : 'On testnet. Change network'} className={cn('flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] backdrop-blur', IS_MAINNET ? 'bg-[#E2B25E]/18 text-[#F1D49B]' : 'bg-paper/10 text-paper/80')}>
+            <motion.span className={cn('size-1.5 rounded-full', IS_MAINNET ? 'bg-[#E2B25E] shadow-[0_0_8px_#E2B25E]' : 'bg-[#5DBB83]')} animate={{ opacity: loading ? [1, 0.3, 1] : 1 }} transition={{ duration: 1, repeat: loading ? Infinity : 0 }} />
+            {IS_MAINNET ? 'Mainnet' : 'Testnet'}
+          </button>
         </header>
 
         <button type="button" onClick={toggleHidden} className="relative mt-7 block w-full text-left" aria-label={hidden ? 'Show balance' : 'Hide balance'}>
@@ -286,6 +288,7 @@ export function Home({
           </>
         )}
         {error && <p className="mt-5 text-[13.5px] text-muted">{friendly(error)}</p>}
+        {onBeta && <BetaRow onOpen={onBeta} />}
         {onFurtive && <FurtiveRow onOpen={onFurtive} />}
       </div>
 
@@ -301,6 +304,14 @@ export function Home({
 }
 
 /** The way to $FURTIVE from Home: one quiet row, like Holdings and Recent. */
+function BetaRow({ onOpen }: { onOpen: () => void }) {
+  return (
+    <motion.button type="button" whileTap={{ scale: 0.98 }} onClick={() => (tap('light'), onOpen())} className="mt-6 w-full text-left">
+      <Row icon={<span className="grid size-10 place-items-center rounded-full bg-ink"><span className="size-2 rounded-full bg-[#E2B25E] shadow-[0_0_8px_#E2B25E]" /></span>} title={IS_MAINNET ? 'You are on mainnet' : 'Mainnet beta'} sub={IS_MAINNET ? 'Live on mainnet. Tap to switch back to testnet' : 'Founding Holders first. Get your place'} right={<span className="text-muted-ink">{Icon.chevron}</span>} />
+    </motion.button>
+  )
+}
+
 function FurtiveRow({ onOpen }: { onOpen: () => void }) {
   const [st, setSt] = useState<FurtiveStats | null>(null)
   useEffect(() => {
@@ -336,31 +347,38 @@ function when(at: number) {
 }
 
 function GetStarted({ onAdd }: { onAdd: () => void }) {
-  const steps = [
-    ['Get free test ETH', 'One tap in Add funds, enough for your first private trade.'],
-    ['Move it in', 'It joins the shared pool, where nobody on the chain can tell it is yours.'],
-    ['Trade or send privately', 'Buy any token on Robinhood Chain, and nobody on the chain can tell it was you.'],
-  ]
+  const steps = IS_MAINNET
+    ? [
+        ['Add ETH or any token', 'Sent to your Furtive address on Robinhood Chain'],
+        ['It moves in privately', 'Nobody on the chain can tell it is yours'],
+        ['Trade anything', 'Any token, and nobody can tell it was you'],
+      ]
+    : [
+        ['Get free test ETH', 'One tap in Add funds'],
+        ['It moves in privately', 'Nobody on the chain can tell it is yours'],
+        ['Trade anything', 'Any token, and nobody can tell it was you'],
+      ]
   return (
     <div>
       <h2 className="text-[20px] tracking-[-0.02em]">Get started</h2>
-      <ol className="mt-5 space-y-5">
+      <ol className="mt-4 space-y-3.5">
         {steps.map(([t, d], i) => (
-          <motion.li key={t} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.1 + i * 0.08, duration: 0.5, ease }} className="grid grid-cols-[28px_1fr] gap-3">
-            <span className="grid size-7 place-items-center rounded-full bg-ink text-[13px] font-medium text-paper tabular">{i + 1}</span>
+          <motion.li key={t} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.1 + i * 0.08, duration: 0.5, ease }} className="grid grid-cols-[24px_1fr] gap-3">
+            <span className="mt-0.5 grid size-6 place-items-center rounded-full bg-ink text-[12px] font-medium text-paper tabular">{i + 1}</span>
             <span>
-              <span className="block text-[15.5px]">{t}</span>
-              <span className="mt-0.5 block text-[14px] leading-relaxed text-muted">{d}</span>
+              <span className="block text-[15px] leading-tight">{t}</span>
+              <span className="mt-0.5 block text-[13px] text-muted">{d}</span>
             </span>
           </motion.li>
         ))}
       </ol>
-      <Button className="mt-7" onClick={onAdd}>Add funds</Button>
+      <Button className="mt-6" onClick={onAdd}>Add funds</Button>
+      {IS_MAINNET && <p className="mt-2.5 text-center text-[12px] text-muted-ink">During the beta, ETH goes in up to 0.05 at a time.</p>}
     </div>
   )
 }
 
-function Qr({ text }: { text: string }) {
+export function Qr({ text, label = 'Deposit address QR code' }: { text: string; label?: string }) {
   const { d, n } = useMemo(() => {
     const q = qrcode(0, 'M')
     q.addData(text)
@@ -371,7 +389,7 @@ function Qr({ text }: { text: string }) {
     return { d, n }
   }, [text])
   return (
-    <svg viewBox={`-2 -2 ${n + 4} ${n + 4}`} className="block size-full" shapeRendering="crispEdges" role="img" aria-label="Deposit address QR code">
+    <svg viewBox={`-2 -2 ${n + 4} ${n + 4}`} className="block size-full" shapeRendering="crispEdges" role="img" aria-label={label}>
       <rect x="-2" y="-2" width={n + 4} height={n + 4} fill="var(--color-card)" />
       <path d={d} fill="var(--color-ink)" />
     </svg>
@@ -468,7 +486,8 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   return (
     <div className="pb-2">
       <h2 className="text-[24px] tracking-[-0.03em]">Add funds</h2>
-      <p className="mt-1.5 text-[14.5px] leading-relaxed text-muted">Send ETH on Robinhood Chain to this address from any wallet or exchange. It moves into your private balance by itself, minus a tiny network fee for the move.</p>
+      <p className="mt-1.5 text-[14.5px] leading-relaxed text-muted">Send ETH or any token on Robinhood Chain to this address, from any wallet or exchange. It moves into your private balance by itself, and Furtive covers the gas for tokens.</p>
+      <p className="mt-2 text-[13px] leading-relaxed font-medium text-ink">Robinhood Chain only. Tokens sent on another network will not show up here.</p>
       {CHAIN.id === 46630 && wallet.depositBalance <= GAS_RESERVE && drip !== 'faucet' ? (
         <div className="mt-4">
           <Button disabled={drip === 'asking' || drip === 'sent'} onClick={askDrip}>
@@ -477,9 +496,13 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
         </div>
       ) : null}
       {dripError && <p className="mt-2 text-[13.5px] text-muted">{dripError}</p>}
-      <button type="button" onClick={() => (tap('light'), openLink('https://faucet.testnet.chain.robinhood.com'))} className="mt-3 text-[14px] font-medium text-ink underline decoration-ink/30 underline-offset-4">
-        {CHAIN.id === 46630 && drip !== 'faucet' ? 'Or get more from the Robinhood Chain faucet' : 'Need test ETH? Get it free from the Robinhood Chain faucet'}
-      </button>
+      {CHAIN.id === 46630 ? (
+        <button type="button" onClick={() => (tap('light'), openLink('https://faucet.testnet.chain.robinhood.com'))} className="mt-3 text-[14px] font-medium text-ink underline decoration-ink/30 underline-offset-4">
+          {drip !== 'faucet' ? 'Or get more from the Robinhood Chain faucet' : 'Need test ETH? Get it free from the Robinhood Chain faucet'}
+        </button>
+      ) : (
+        <p className="mt-3 text-[13.5px] leading-relaxed text-muted">During the beta, ETH moves in up to 0.05 at a time, so a larger amount goes in a piece at a time.</p>
+      )}
 
       <div className="mt-6 flex items-center gap-4">
         <div className="size-[104px] shrink-0 overflow-hidden rounded-[14px]">
@@ -506,12 +529,81 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
         {arrived > 0n && <span className="text-[15px] tabular">{eth(arrived)} ETH</span>}
       </div>
       {error && <p className="mt-3 text-[13.5px] text-danger">{error}</p>}
+      <TokenArrivals account={account} wallet={wallet} />
 
       {error && amount ? (
         <Button className="mt-5" disabled={busy} onClick={move}>
           {busy ? <Spinner /> : 'Try again'}
         </Button>
       ) : null}
+    </div>
+  )
+}
+
+/**
+ * Any token at the deposit address, found and moved in one at a time with no taps.
+ * A token that cannot be held safely stays where it is, with the reason shown.
+ */
+function TokenArrivals({ account, wallet }: { account: Account; wallet: Wallet }) {
+  const [tokens, setTokens] = useState<Arrived[]>([])
+  const [state, setState] = useState<Record<string, 'moving' | 'done' | string>>({})
+  const [paste, setPaste] = useState('')
+  const [nudge, setNudge] = useState(0)
+  const busy = useRef(false)
+  useEffect(() => {
+    let live = true
+    const look = () => arrivedTokens(wallet.depositAddress, LISTED.map((t) => t.address)).then((t) => live && setTokens(t)).catch(() => {})
+    look()
+    const id = setInterval(look, 6000)
+    return () => ((live = false), clearInterval(id))
+  }, [wallet.depositAddress, nudge])
+  useEffect(() => {
+    const next = tokens.find((t) => !state[t.address])
+    if (!next || busy.current) return
+    busy.current = true
+    setState((s) => ({ ...s, [next.address]: 'moving' }))
+    addTokenFunds(account, next.address, next.amount)
+      .then(({ hash, amount }) => {
+        logActivity(account, { kind: 'add', amount: units(amount, next.decimals, 6), symbol: next.symbol, hash, at: Date.now() })
+        notify('success')
+        setState((s) => ({ ...s, [next.address]: 'done' }))
+      })
+      .catch((e) => setState((s) => ({ ...s, [next.address]: friendly(e) })))
+      .finally(() => (busy.current = false))
+  }, [tokens, state, account])
+
+  const addPasted = () => {
+    const a = paste.trim()
+    if (!/^0x[0-9a-fA-F]{40}$/.test(a)) return
+    tap('light')
+    rememberToken(wallet.depositAddress, a as `0x${string}`)
+    setPaste('')
+    setNudge((n) => n + 1)
+  }
+
+  return (
+    <div className="mt-5">
+      {tokens.map((t) => {
+        const st = state[t.address]
+        return (
+          <div key={t.address} className="flex items-center justify-between px-1 py-2">
+            <span className="flex items-center gap-2 text-[14px] text-muted">
+              {st === 'moving' && <Spinner className="size-3 border-[1.5px]" />}
+              {st === 'done' ? 'Private now' : st === 'moving' || !st ? 'Arrived, moving it in' : 'Stays at your deposit address'}
+            </span>
+            <span className="text-[15px] tabular">{units(t.amount, t.decimals, 6)} {t.symbol}</span>
+          </div>
+        )
+      })}
+      {tokens.map((t) => (state[t.address] && state[t.address] !== 'moving' && state[t.address] !== 'done' ? <p key={`e${t.address}`} className="px-1 text-[13px] text-danger">{state[t.address]}</p> : null))}
+      <div className="mt-2 flex items-center gap-2 px-1">
+        <input value={paste} onChange={(e) => setPaste(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addPasted()} placeholder="Sent a token? Paste its contract address" className="min-w-0 flex-1 bg-transparent py-2 font-mono text-[13px] outline-none placeholder:font-sans placeholder:text-muted-ink" />
+        {/^0x[0-9a-fA-F]{40}$/.test(paste.trim()) && (
+          <button type="button" onClick={addPasted} className="text-[14px] font-medium text-ink underline decoration-ink/30 underline-offset-4">
+            Look
+          </button>
+        )}
+      </div>
     </div>
   )
 }
@@ -726,7 +818,7 @@ function SettingsSheet({ phrase, onSignOut }: { phrase: string; onSignOut: () =>
               </motion.button>
             ))}
           </div>
-          <p className="mt-5 text-center text-[12.5px] text-muted-ink">Furtive on Robinhood Chain testnet</p>
+          <p className="mt-5 text-center text-[12.5px] text-muted-ink">Furtive on Robinhood Chain {IS_MAINNET ? 'mainnet' : 'testnet'}</p>
         </motion.div>
       )}
 

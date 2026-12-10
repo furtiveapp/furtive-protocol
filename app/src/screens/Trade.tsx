@@ -3,9 +3,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Account } from '@sdk/wallet.mjs'
 import { Button, Check, Peeker, Spinner, ease, spring, cn } from '@/components/ui'
-import { ETH, LISTED, explorerTx } from '@/lib/config'
+import { ETH, IS_MAINNET, LISTED, explorerTx } from '@/lib/config'
 import { friendly, logActivity, trade, type Stage, type Wallet, sendReceipt } from '@/lib/furtive'
-import { bestRoute, checkToken, recentCheck, findToken, listedTokens, parseUnitsSafe, units, VERDICT_TEXT, type Best, type Check as TokenCheck, type Token } from '@/lib/market'
+import { BLOCK_IMPACT, WARN_IMPACT, bestRoute, checkToken, recentCheck, findToken, listedTokens, parseUnitsSafe, units, VERDICT_TEXT, type Best, type Check as TokenCheck, type Token } from '@/lib/market'
 import { notify, openLink, pasteText, tap, inTelegram, backToChat, oneTap, initData } from '@/lib/telegram'
 import { STOCK_LOGOS } from '@/lib/logos'
 import { StockLogo } from './Discover'
@@ -133,7 +133,7 @@ function Picker({ wallet, onPick }: { wallet: Wallet; onPick: (t: Token) => void
         )}
         {!found && listed && popular.length > 0 && (
           <>
-            <h3 className={cn('px-1 pt-1 text-[13px] text-muted', mine.length > 0 && 'mt-4')}>{mine.length > 0 ? 'Popular' : 'Popular on testnet'}</h3>
+            <h3 className={cn('px-1 pt-1 text-[13px] text-muted', mine.length > 0 && 'mt-4')}>{mine.length > 0 || IS_MAINNET ? 'Popular' : 'Popular on testnet'}</h3>
             {popular.map((t) => <TokenRow key={t.address} t={t} wallet={wallet} onPick={onPick} />)}
           </>
         )}
@@ -256,7 +256,9 @@ function Ticket({
   if (typeof out === 'bigint') lastOut.current = out
   if (!amount) lastOut.current = null
   const minOut = typeof out === 'bigint' ? (out * (10_000n - SLIPPAGE_BPS)) / 10_000n : null
-  const ready = amount !== null && !tooMuch && typeof out === 'bigint' && check !== null && check.verdict !== 'skip'
+  const impact = best && best !== 'loading' ? best.impact : null
+  const tooDeep = impact !== null && impact >= BLOCK_IMPACT
+  const ready = amount !== null && !tooMuch && typeof out === 'bigint' && check !== null && check.verdict !== 'skip' && !tooDeep
 
   // One-tap: confirmed in the chat already, so trade as soon as everything checks out,
   // but only if the token looks normal and the price has not moved against you.
@@ -264,7 +266,7 @@ function Ticket({
   const [autoDone, setAutoDone] = useState(false)
   useEffect(() => {
     // a one-tap trade only goes on a check made in the last minute
-    if (!auto || !oneTap() || autoRan.current || !ready || check?.verdict !== 'normal' || Date.now() - check.at > 60_000 || typeof out !== 'bigint') return
+    if (!auto || !oneTap() || autoRan.current || !ready || check?.verdict !== 'normal' || Date.now() - check.at > 60_000 || typeof out !== 'bigint' || (impact !== null && impact >= WARN_IMPACT)) return
     if (expect) {
       const want = parseUnitsSafe(expect, outDecimals)
       if (want && out < (want * 98n) / 100n) return
@@ -445,6 +447,12 @@ function Ticket({
             <span className="tabular">{units(minOut, outDecimals, 6)} {outSymbol}</span>
           </div>
         )}
+        {impact !== null && typeof out === 'bigint' && (
+          <div className={cn('mt-1.5 flex items-center justify-between text-[12.5px]', impact >= WARN_IMPACT ? 'font-medium text-[#B7832F]' : 'text-muted-ink')}>
+            <span>{tooDeep ? 'Price impact too high to trade' : impact >= WARN_IMPACT ? 'High price impact: this trade moves the price' : 'Price impact'}</span>
+            <span className="tabular">{impact < 0.001 ? 'under 0.1%' : `${(impact * 100).toFixed(impact < 0.1 ? 1 : 0)}%`}</span>
+          </div>
+        )}
         {best && best !== 'loading' && best.checked > 1 && (
           <div className="mt-1.5 flex items-center justify-between text-[12.5px] text-muted-ink">
             <span>Best of {best.checked} routes</span>
@@ -462,10 +470,10 @@ function Ticket({
         </Button>
       ) : (
       <Button className="mt-5" disabled={!ready} onClick={go}>
-        {check?.verdict === 'skip' && side === 'buy' ? 'Blocked for your safety' : side === 'buy' ? `Buy ${token.symbol} privately` : `Sell ${token.symbol} privately`}
+        {tooDeep ? 'Try a smaller amount' : check?.verdict === 'skip' && side === 'buy' ? 'Blocked for your safety' : side === 'buy' ? `Buy ${token.symbol} privately` : `Sell ${token.symbol} privately`}
       </Button>
       )}
-      <p className="mt-2.5 text-center text-[12.5px] text-muted-ink">0.3% Furtive fee is included. On mainnet, 30% of it buys back and burns $FURTIVE.</p>
+      <p className="mt-2.5 text-center text-[12.5px] text-muted-ink">0.3% Furtive fee is included. Furtive buys back and burns $FURTIVE every week.</p>
       {onOrder && (
         <button type="button" onClick={() => (tap('light'), onOrder(token))} className="mx-auto mt-4 block py-1.5 text-[14px] font-medium text-ink underline decoration-ink/30 underline-offset-4">
           Set an order instead

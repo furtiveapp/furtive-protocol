@@ -36,11 +36,12 @@ declare module '@sdk/wallet.mjs' {
 }
 
 declare module '@sdk/chain.mjs' {
-  export type Leaf = { index: bigint; commitment: bigint; sealed: `0x${string}`; asset?: bigint; amount?: bigint }
+  export type Leaf = { index: bigint; commitment: bigint; sealed: `0x${string}`; asset?: bigint; amount?: bigint; tx?: `0x${string}` }
   export type OwnedNote = { commitment: bigint; index: bigint; asset: bigint; amount: bigint; blinding: bigint; sk: bigint }
   export function readVault(client: unknown, vault: string, fromBlock: bigint): Promise<{ leaves: Leaf[]; spent: Set<bigint> }>
   export function findNotes(account: unknown, state: { leaves: Leaf[]; spent: Set<bigint> }): Promise<OwnedNote[]>
   export function balances(notes: OwnedNote[]): Map<bigint, bigint>
+  export function myTrades(account: unknown, state: { leaves: Leaf[] }): Promise<{ tx: `0x${string}`; blinding: bigint }[]>
 }
 
 declare module '@sdk/orders.mjs' {

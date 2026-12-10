@@ -7,6 +7,7 @@ import { tap, openLink } from '@/lib/telegram'
 import { TokenImage } from './Discover'
 import { CheckCard } from './Trade'
 import { checkMainnet, checkToken, findToken, type Check as TokenCheck, type Token } from '@/lib/market'
+import { IS_MAINNET } from '@/lib/config'
 
 const RANGES: Range[] = ['1H', '1D', '1W', '1M']
 
@@ -20,6 +21,12 @@ export function TokenPage({ pool, onBack, onTrade }: { pool: MarketPool; onBack:
   const [tradable, setTradable] = useState<Token | null>(null)
   const [where, setWhere] = useState<Geo | null>(null)
   useEffect(() => {
+    // mainnet: the real token itself, through whichever pool trades it (Stock Tokens wait)
+    if (IS_MAINNET) {
+      if (pool.testnet) return
+      findToken(pool.token.address).then((t) => setTradable(t))
+      return
+    }
     if (!pool.testnet) return
     geo().then(setWhere)
     // start the safety check now, so Trade opens with it done
@@ -124,7 +131,15 @@ export function TokenPage({ pool, onBack, onTrade }: { pool: MarketPool; onBack:
       </div>
 
       <div className="safe-b fixed inset-x-0 bottom-0 mx-auto max-w-[460px] bg-gradient-to-t from-paper via-paper to-paper/0 px-5 pt-6">
-        {pool.testnet ? (
+        {IS_MAINNET ? (
+          pool.testnet ? (
+            <Button disabled>Stock Tokens are not part of the beta yet</Button>
+          ) : (
+            <Button disabled={!tradable} onClick={() => tradable && onTrade(tradable)}>
+              {tradable ? `Trade ${pool.token.symbol} privately` : 'Finding the best pool'}
+            </Button>
+          )
+        ) : pool.testnet ? (
           where && !where.stocks ? (
             <Button disabled>Stock Tokens are not available in your country</Button>
           ) : (
@@ -135,7 +150,7 @@ export function TokenPage({ pool, onBack, onTrade }: { pool: MarketPool; onBack:
         ) : (
           <Button disabled>Private trading opens at mainnet launch</Button>
         )}
-        {pool.testnet && <p className="mt-2 text-center text-[12px] text-muted-ink">Real price shown. Trades settle on testnet in Furtive's pool at that price.</p>}
+        {!IS_MAINNET && pool.testnet && <p className="mt-2 text-center text-[12px] text-muted-ink">Real price shown. Trades settle on testnet in Furtive's pool at that price.</p>}
       </div>
     </Screen>
   )

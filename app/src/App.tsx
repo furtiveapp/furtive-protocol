@@ -1,10 +1,12 @@
 import { AddSheet } from '@/screens/Home'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { accountFromPhrase, type Account } from '@sdk/wallet.mjs'
 import { Peeker, Screen, TopBar, ease } from '@/components/ui'
 import { forgetPhrase, initData, loadPhrase, savePhrase, telegramBack } from '@/lib/telegram'
 import { loadWallet, setAlerts, txInFlight, type Activity, type Wallet, warmUp } from '@/lib/furtive'
+import { logActivity } from '@/lib/furtive'
+import { eth } from '@/lib/format'
 import type { MarketPool } from '@/lib/markets-api'
 import { findToken, units, type Token, checkToken } from '@/lib/market'
 import { Welcome, Backup, Restore } from '@/screens/Onboarding'
@@ -12,6 +14,10 @@ import { Home } from '@/screens/Home'
 import { Discover } from '@/screens/Discover'
 import { TokenPage } from '@/screens/TokenPage'
 import { FurtivePage } from '@/screens/FurtivePage'
+import { BetaPage } from '@/screens/BetaPage'
+import { betaStatus, claimRebate } from '@/lib/beta'
+import { IS_MAINNET, MAINNET_READY, NETWORK, ORDERS_ON } from '@/lib/config'
+import { changeNetwork } from '@/lib/network'
 import { TradeSheet } from '@/screens/Trade'
 import { HeldPicker, OrderSheet, OrdersList } from '@/screens/Orders'
 import { loadOrders, syncOrders, type OrderKind } from '@/lib/orders'
@@ -30,10 +36,27 @@ type Page =
   | { kind: 'phrase' }
   | { kind: 'signout' }
   | { kind: 'furtive' }
+  | { kind: 'beta' }
 
 export default function App() {
   const [view, setView] = useState<View>('loading')
+  // Opened from /mainnet (or switching networks): keep the loading screen up until we know
+  // where to go, instead of flashing the testnet home first.
+  const [routing, setRouting] = useState(() => {
+    const want = new URLSearchParams(window.location.search).get('net')
+    return want === 'testnet' ? NETWORK !== 'testnet' : want === 'mainnet' && NETWORK !== 'mainnet' && MAINNET_READY
+  })
+  useEffect(() => {
+    const on = () => setRouting(true)
+    window.addEventListener('furtive:switching', on)
+    return () => window.removeEventListener('furtive:switching', on)
+  }, [])
   const [account, setAccount] = useState<Account | null>(null)
+  // Mainnet is for accounts with a beta place. One without (never let in, or lapsed) goes back to testnet.
+  useEffect(() => {
+    if (!IS_MAINNET || !account) return
+    betaStatus(account).then((s) => { if (s.status !== 'unlocked') changeNetwork('testnet', account) }).catch(() => {})
+  }, [account])
   const [phrase, setPhrase] = useState('')
   const [wallet, setWallet] = useState<Wallet | null>(null)
   const [loading, setLoading] = useState(false)
@@ -88,7 +111,12 @@ export default function App() {
   // their 12 words meanwhile, so the first trade finds them ready.
   useEffect(() => warmUp(), [])
 
+  // load the saved account once, even where React runs start-up effects twice, so a page
+  // opened from a chat link is never cleared by a second load
+  const loaded = useRef(false)
   useEffect(() => {
+    if (loaded.current) return
+    loaded.current = true
     loadPhrase().then((p) => (p ? open(p, false).catch(() => setView('welcome')) : setView('welcome')))
   }, [])
 
@@ -101,11 +129,28 @@ export default function App() {
       // orders that filled, expired or were cancelled show in Activity even off the Orders screen
       if (loadOrders(account).length) syncOrders(account).catch(() => {})
     } catch (e) {
-      setError(e instanceof Error ? e.message.split('\n')[0] : 'Could not reach the network.')
+      // a balance that will not load is never "nothing was sent": say what is actually happening
+      const m = e instanceof Error ? e.message : ''
+      setError(/failed to fetch|timeout|offline/i.test(m) ? 'Could not reach the network.' : 'Could not read your balance')
     } finally {
       setLoading(false)
     }
   }, [account])
+  // Founding Holders: half their trading fees come back once a week, privately, by themselves
+  useEffect(() => {
+    if (!IS_MAINNET || !account || !wallet) return
+    const id = setTimeout(() => {
+      claimRebate(account)
+        .then((r) => {
+          if (!r) return
+          logActivity(account, { kind: 'add', incoming: true, label: 'Founding Holder rebate', amount: eth(r.amount), hash: '', at: Date.now() })
+          refresh()
+        })
+        .catch(() => {})
+    }, 4000)
+    return () => clearTimeout(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, !!wallet])
 
   // The balance keeps itself current: on opening, every 12 seconds, and whenever
   // the app comes back to the foreground.
@@ -125,23 +170,40 @@ export default function App() {
   useEffect(() => {
     if (view !== 'app') return
     const q = new URLSearchParams(window.location.search)
+    // A chat button names its network. Follow it, so the chat and the app are always one place.
+    // Mainnet only for an account with a beta place; anyone else lands on the beta page, and
+    // nothing the button asked for runs on the wrong network.
+    const want = q.get('net')
+    if ((want === 'mainnet' || want === 'testnet') && want !== NETWORK) {
+      if (want === 'testnet') return void changeNetwork('testnet', account)
+      const notIn = () => (window.history.replaceState(null, '', window.location.pathname), push({ kind: 'beta' }), setRouting(false))
+      if (!MAINNET_READY || !account) return notIn()
+      betaStatus(account).then((s) => (s.status === 'unlocked' ? changeNetwork('mainnet', account) : notIn())).catch(notIn)
+      return
+    }
     const open = q.get('open')
+    if (open === 'beta') {
+      window.history.replaceState(null, '', window.location.pathname)
+      push({ kind: 'beta' })
+      return
+    }
     if (open === 'account' || open === 'activity' || open === 'add' || open === 'orders') {
       window.history.replaceState(null, '', window.location.pathname)
-      if (open === 'add' || open === 'orders') push({ kind: open })
+      if (open === 'add' || (open === 'orders' && ORDERS_ON)) push({ kind: open })
+      else if (open === 'orders') setTab('home')
       else setTab(open)
       return
     }
     // /stop or /tp in the chat, with no token named: pick from what this phone holds
     const pick = q.get('pick')
-    if (pick === 'stop' || pick === 'take') {
+    if (ORDERS_ON && (pick === 'stop' || pick === 'take')) {
       window.history.replaceState(null, '', window.location.pathname)
       push({ kind: 'pick', order: pick })
       return
     }
     // Opened from /limit or /stop in the chat: the order screen, filled in
     const orderAddr = q.get('order')
-    if (orderAddr) {
+    if (orderAddr && ORDERS_ON) {
       window.history.replaceState(null, '', window.location.pathname)
       const k = q.get('kind')
       const kind = k === 'limit' || k === 'stop' || k === 'take' ? k : undefined
@@ -185,10 +247,10 @@ export default function App() {
     setView('welcome')
   }
 
-  if (view !== 'app' || !account) {
+  if (view !== 'app' || !account || routing) {
     return (
       <AnimatePresence mode="wait">
-        {view === 'loading' && (
+        {(view === 'loading' || (routing && view === 'app')) && (
           <motion.div key="loading" exit={{ opacity: 0 }} className="grid min-h-svh place-items-center">
             <div className="w-[64px]">
               <Peeker busy />
@@ -211,6 +273,7 @@ export default function App() {
             {page.kind === 'receipt' && <Receipt a={page.activity} onBack={pop} />}
             {page.kind === 'privacy' && <PrivacyPage onBack={pop} />}
             {page.kind === 'furtive' && <FurtivePage onBack={pop} />}
+            {page.kind === 'beta' && account && <BetaPage account={account} onBack={pop} />}
             {page.kind === 'add' && (
               <Screen>
                 <TopBar onBack={pop} />
@@ -256,7 +319,7 @@ export default function App() {
                       start={{ token: page.token, side: page.side ?? 'buy', amount: page.amount, auto: page.auto, expect: page.expect }}
                       onLock={setTradeLocked}
                       onRefresh={refresh}
-                      onOrder={(token) => push({ kind: 'order', token })}
+                      onOrder={ORDERS_ON ? (token) => push({ kind: 'order', token }) : undefined}
                       onDone={() => {
                         pop()
                         setTab('home')
@@ -273,11 +336,11 @@ export default function App() {
         ) : (
           <motion.div key={`tab-${tab}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25, ease }} className="mx-auto min-h-svh max-w-[460px]">
             {tab === 'home' && (
-              <Home account={account} phrase={phrase} wallet={wallet} loading={loading} error={error} onRefresh={refresh} onSignOut={() => push({ kind: 'signout' })} onSeeAll={() => setTab('activity')} onOrder={(token) => push({ kind: 'order', token })} onFurtive={() => push({ kind: 'furtive' })} />
+              <Home account={account} phrase={phrase} wallet={wallet} loading={loading} error={error} onRefresh={refresh} onSignOut={() => push({ kind: 'signout' })} onSeeAll={() => setTab('activity')} onOrder={ORDERS_ON ? (token) => push({ kind: 'order', token }) : undefined} onFurtive={() => push({ kind: 'furtive' })} onBeta={() => push({ kind: 'beta' })} />
             )}
             {tab === 'discover' && <Discover onOpen={(pool) => push({ kind: 'token', pool })} onOpenTest={(token) => push({ kind: 'trade', token })} />}
             {tab === 'activity' && <ActivityTab account={account} onOpen={(activity) => push({ kind: 'receipt', activity })} />}
-            {tab === 'account' && <AccountTab address={wallet?.depositAddress ?? ''} holdings={held.map(({ address, symbol }) => ({ address, symbol }))} onPrivacy={() => push({ kind: 'privacy' })} onPhrase={() => push({ kind: 'phrase' })} onSignOut={() => push({ kind: 'signout' })} onOrders={() => push({ kind: 'orders' })} onFurtive={() => push({ kind: 'furtive' })} />}
+            {tab === 'account' && <AccountTab address={wallet?.depositAddress ?? ''} holdings={held.map(({ address, symbol }) => ({ address, symbol }))} onPrivacy={() => push({ kind: 'privacy' })} onPhrase={() => push({ kind: 'phrase' })} onSignOut={() => push({ kind: 'signout' })} onOrders={() => push({ kind: 'orders' })} onFurtive={() => push({ kind: 'furtive' })} onBeta={() => push({ kind: 'beta' })} />}
           </motion.div>
         )}
       </AnimatePresence>

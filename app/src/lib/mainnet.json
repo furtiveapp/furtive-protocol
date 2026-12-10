@@ -1,0 +1,8 @@
+{
+  "vault": "0x348c670ABde7d1d41Ec756D2fBE99112F3F2F863",
+  "adapter": "0xbEEb0D430F044179a8451d984eacc0383dCF34Fc",
+  "quoter": "0x5BeC5fF4F1B92137e58a82ce1520a3d214Dff72E",
+  "filler": "0xcBe8E6F3d26e43e829A8906206d9b86DB30ee62e",
+  "fromBlock": 131708506,
+  "rehearsal": false
+}

@@ -1,3 +1,10 @@
 # Proof files are named by their contents: they never change, so phones keep them.
 /zk/*
   Cache-Control: public, max-age=31536000, immutable
+
+# The service worker and manifest must always be fresh, or a release could hide behind an old copy.
+/sw.js
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Cache-Control: no-cache
+  Content-Type: application/manifest+json

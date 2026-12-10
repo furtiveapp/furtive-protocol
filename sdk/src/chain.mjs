@@ -54,7 +54,7 @@ async function readLogs(client, vault, fromBlock, step) {
       if (l.eventName === 'NoteSpent') spent.add(a.nullifier)
       else if (l.eventName === 'Deposited') leaves.push({ index: a.leafIndex, commitment: a.commitment, sealed: a.encryptedNote, asset: BigInt(a.asset), amount: a.amount })
       else if (l.eventName === 'NoteCreated') leaves.push({ index: a.leafIndex, commitment: a.commitment, sealed: a.encryptedNote })
-      else if (l.eventName === 'Swapped') leaves.push({ index: a.leafIndex, commitment: a.commitment, sealed: a.encryptedNote, asset: BigInt(a.assetOut), amount: a.amountOut })
+      else if (l.eventName === 'Swapped') leaves.push({ index: a.leafIndex, commitment: a.commitment, sealed: a.encryptedNote, asset: BigInt(a.assetOut), amount: a.amountOut, tx: l.transactionHash })
     }
   }
   leaves.sort((x, y) => (x.index < y.index ? -1 : 1))
@@ -83,6 +83,24 @@ export async function findNotes(account, { leaves, spent }) {
     notes.push({ commitment: leaf.commitment, index: leaf.index, asset, amount, blinding: opened.blinding, sk: account.sk })
   }
   return notes
+}
+
+/**
+ * Every trade this account made, spent or not: the trade's transaction and the blinding
+ * of the note it produced. With the account key, that shows the note was made for this
+ * account (the Founding Holder rebate), and neither can spend anything.
+ */
+export async function myTrades(account, { leaves }) {
+  const H = await poseidon()
+  const out = []
+  for (const leaf of leaves) {
+    if (!leaf.tx) continue
+    const opened = await openNote(account.viewKey, leaf.sealed)
+    if (!opened) continue
+    const npk = H([account.pk, opened.blinding])
+    if (H([npk, leaf.asset, leaf.amount]) === leaf.commitment) out.push({ tx: leaf.tx, blinding: opened.blinding })
+  }
+  return out
 }
 
 /** Balance per asset from a list of notes. */

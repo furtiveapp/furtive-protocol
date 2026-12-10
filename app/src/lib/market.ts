@@ -1,7 +1,7 @@
 // Prices, routes and the token check. Everything here only reads the chain.
 import { createPublicClient, getAddress, http, isAddress, parseAbi, type Address } from 'viem'
 import { client } from './furtive'
-import { ETH, LISTED, POOL_MANAGER, QUOTER } from './config'
+import { BETA_URL, ETH, IS_MAINNET, LISTED, POOL_MANAGER, QUOTER } from './config'
 import { geo } from './markets-api'
 
 export const POOL_KEY = [
@@ -35,7 +35,8 @@ const TIERS: [number, number][] = [
   [100, 1],
 ]
 
-const ethPool = (token: Address, fee: number, tickSpacing: number): PoolKey => ({ currency0: ETH, currency1: token, fee, tickSpacing, hooks: ETH })
+export const PONS_HOOK = getAddress('0xB496109611aAFb4F4B3792fff19F7bc80e5D65Cc')
+const ethPool = (token: Address, fee: number, tickSpacing: number, hooks: Address = ETH): PoolKey => ({ currency0: ETH, currency1: token, fee, tickSpacing, hooks })
 
 /** What `amountIn` of `assetIn` buys along `route`, or null if it cannot fill. */
 export async function quote(assetIn: Address, amountIn: bigint, route: PoolKey[]): Promise<bigint | null> {
@@ -52,7 +53,7 @@ export async function quote(assetIn: Address, amountIn: bigint, route: PoolKey[]
 const tokenCache = new Map<string, Token>()
 
 // Tokens a two-hop route may pass through on the way from ETH.
-const VIA: Address[] = [getAddress('0x7E955252E15c84f5768B83c41a71F9eba181802F')] // USDG (testnet)
+const VIA: Address[] = [getAddress(IS_MAINNET ? '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168' : '0x7E955252E15c84f5768B83c41a71F9eba181802F')] // USDG
 
 const sortKey = (a: Address, b: Address, fee: number, tickSpacing: number): PoolKey =>
   BigInt(a) < BigInt(b) ? { currency0: a, currency1: b, fee, tickSpacing, hooks: ETH } : { currency0: b, currency1: a, fee, tickSpacing, hooks: ETH }
@@ -65,7 +66,11 @@ async function discoverRoutes(token: Address, tiers: [number, number][], twoHop 
     const out = await quote(ETH, probe, route)
     if (out) found.push({ route, out })
   }
-  await Promise.all(tiers.map(([fee, ts]) => tryRoute([ethPool(token, fee, ts)])))
+  await Promise.all([
+    ...tiers.map(([fee, ts]) => tryRoute([ethPool(token, fee, ts)])),
+    // on mainnet most new tokens trade on Pons: fee 0, tick spacing 200, the Pons hook
+    ...(IS_MAINNET ? [tryRoute([ethPool(token, 0, 200, PONS_HOOK)])] : []),
+  ])
   for (const via of twoHop ? VIA : []) {
     if (via.toLowerCase() === token.toLowerCase()) continue
     // the best ETH -> VIA leg first, then every VIA -> token tier after it
@@ -87,7 +92,7 @@ async function discoverRoutes(token: Address, tiers: [number, number][], twoHop 
  */
 export function listedToken(l: (typeof LISTED)[number]): Token {
   const address = getAddress(l.address)
-  const routes = l.tiers.map(([fee, tickSpacing]) => [ethPool(address, fee, tickSpacing)])
+  const routes = l.tiers.map(([fee, tickSpacing]) => [ethPool(address, fee, tickSpacing, (l.hooks as Address) ?? ETH)])
   return { address, symbol: l.symbol, name: l.name, decimals: l.decimals ?? 18, route: routes[0], routes, image: l.image, stock: l.stock }
 }
 
@@ -123,7 +128,11 @@ export async function findToken(address: string): Promise<Token | null> {
   return token
 }
 
-export type Best = { route: PoolKey[]; out: bigint; next: bigint | null; checked: number }
+export type Best = { route: PoolKey[]; out: bigint; next: bigint | null; checked: number; impact: number | null }
+
+/** Above this price impact the app warns; at or above BLOCK_IMPACT it will not trade. */
+export const WARN_IMPACT = 0.05
+export const BLOCK_IMPACT = 0.25
 
 /**
  * The route that pays the most for this exact amount, checked across every
@@ -136,7 +145,11 @@ export async function bestRoute(t: Token, side: 'buy' | 'sell', amountIn: bigint
   const outs = await Promise.all(candidates.map((route) => quote(assetIn, amountIn, route).then((out) => ({ route, out }))))
   const ok = outs.filter((o): o is { route: PoolKey[]; out: bigint } => o.out !== null).sort((a, b) => (a.out > b.out ? -1 : 1))
   if (!ok.length) return null
-  return { route: ok[0].route, out: ok[0].out, next: ok[1]?.out ?? null, checked: candidates.length }
+  // price impact: how much worse this size does than a tiny trade along the same route
+  const tiny = amountIn / 1000n
+  const small = tiny > 0n ? await quote(assetIn, tiny, ok[0].route) : null
+  const impact = small ? Math.max(0, 1 - Number((ok[0].out * 1_000_000n) / (small * 1000n)) / 1_000_000) : null
+  return { route: ok[0].route, out: ok[0].out, next: ok[1]?.out ?? null, checked: candidates.length, impact }
 }
 
 /**
@@ -330,7 +343,24 @@ export async function checkMainnet(address: string, liquidityUsd: number | null)
     }
   } catch {}
 
+  // An outside view from Octio, through our relayer: only the token's address is sent.
+  try {
+    const o = (await fetch(`${BETA_URL}/address-check?chain=robinhood&address=${a}`, { signal: AbortSignal.timeout(4000) }).then((r) => r.json())) as OctioCheck
+    if (!o.error) {
+      if (o.proxy) {
+        findings.push({ ok: false, label: 'Its code can be changed', detail: 'It is an upgradeable contract, so whoever controls it can change how it works later.' })
+        flag('careful')
+      }
+      for (const sig of o.signals ?? []) {
+        findings.push({ ok: false, label: sig.level === 'danger' ? 'Serious warning' : 'Warning', detail: sig.message })
+        flag(sig.level === 'danger' ? 'skip' : 'careful')
+      }
+    }
+  } catch {}
+
   const result = { verdict: worst, findings, at: Date.now() }
   checkCache.set(key, result)
   return result
 }
+
+type OctioCheck = { error?: string; proxy?: boolean; signals?: { level: string; key: string; message: string }[] }

@@ -1,28 +1,74 @@
 import { defineChain } from 'viem'
+import MAINNET from './mainnet.json'
 
-// Robinhood Chain testnet. Mainnet values go here at launch.
-export const CHAIN = defineChain({
-  id: 46630,
-  name: 'Robinhood Chain',
-  nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-  rpcUrls: { default: { http: ['https://rpc.testnet.chain.robinhood.com'] } },
-  blockExplorers: { default: { name: 'Explorer', url: 'https://explorer.testnet.chain.robinhood.com' } },
-})
+// Two networks, one app. Testnet is the default and stays on for everyone. Mainnet is the
+// beta: the switch shows only for accounts let in by burn-to-enter or an invite code
+// (lib/beta.ts), and only once the mainnet vault is really deployed (mainnet.json, written
+// by tools/mainnet-deploy.mjs --live). The choice is read once at start; switching reloads.
+const NETWORK_KEY = 'furtive.network'
+// Mainnet opens in the app only when the build says so (VITE_MAINNET_OPEN=1), so the
+// contracts can be live before launch without anyone seeing the switch.
+export const MAINNET_READY = !MAINNET.rehearsal && import.meta.env.VITE_MAINNET_OPEN === '1'
+export const NETWORK: 'testnet' | 'mainnet' = (() => {
+  try {
+    return MAINNET_READY && localStorage.getItem(NETWORK_KEY) === 'mainnet' ? 'mainnet' : 'testnet'
+  } catch {
+    return 'testnet'
+  }
+})()
+export const IS_MAINNET = NETWORK === 'mainnet'
+// Limit buys and stop-losses stay on testnet until the on-chain stop price and the
+// guarded filler have had their outside review.
+export const ORDERS_ON = !IS_MAINNET
+export function switchNetwork(to: 'testnet' | 'mainnet') {
+  try {
+    localStorage.setItem(NETWORK_KEY, to)
+  } catch {}
+  location.reload()
+}
+/** Keys for what the app remembers locally, kept apart per network so balances and history never mix. */
+export const storeKey = (k: string) => (IS_MAINNET ? `mainnet.${k}` : k)
 
-export const VAULT = '0xC091878aB83f32c1827Aa4c44F51b162e997E0b0' as const
-export const VAULT_FROM_BLOCK = 160663694n
+const TESTNET_RELAYER = import.meta.env.VITE_RELAYER_URL || 'http://127.0.0.1:8787'
+const MAINNET_RELAYER = import.meta.env.VITE_RELAYER_MAINNET_URL || 'http://127.0.0.1:8788'
+
+export const CHAIN = IS_MAINNET
+  ? defineChain({
+      id: 4663,
+      name: 'Robinhood Chain',
+      nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+      rpcUrls: { default: { http: [import.meta.env.VITE_MAINNET_RPC || 'https://rpc.mainnet.chain.robinhood.com'] } },
+      blockExplorers: { default: { name: 'Explorer', url: 'https://robinhoodchain.blockscout.com' } },
+    })
+  : defineChain({
+      id: 46630,
+      name: 'Robinhood Chain',
+      nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+      rpcUrls: { default: { http: ['https://rpc.testnet.chain.robinhood.com'] } },
+      blockExplorers: { default: { name: 'Explorer', url: 'https://explorer.testnet.chain.robinhood.com' } },
+    })
+
+export const VAULT = (IS_MAINNET ? MAINNET.vault : '0xC091878aB83f32c1827Aa4c44F51b162e997E0b0') as `0x${string}`
+export const VAULT_FROM_BLOCK = IS_MAINNET ? BigInt(MAINNET.fromBlock) : 160663694n
 /** The vault before this one. Funds left there come out with its own rescue page,
  *  which carries the proving key that vault checks. Set by tools/new-vault.mjs. */
-export const PREVIOUS_VAULT: { address: `0x${string}`; fromBlock: bigint; rescue: string } | null = { address: '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE', fromBlock: 160364083n, rescue: 'https://app.furtive.app/rescue-v2' }
-export const RELAYER_URL = import.meta.env.VITE_RELAYER_URL || 'http://127.0.0.1:8787'
+export const PREVIOUS_VAULT: { address: `0x${string}`; fromBlock: bigint; rescue: string } | null = IS_MAINNET ? null : { address: '0xD67e1B54BFC3a89e5669C674B4AE097c8B5927aE', fromBlock: 160364083n, rescue: 'https://app.furtive.app/rescue-v2' }
+export const RELAYER_URL = IS_MAINNET ? MAINNET_RELAYER : TESTNET_RELAYER
+/** The beta list lives with the testnet relayer, whichever network the app is on. */
+export const BETA_URL = TESTNET_RELAYER
 export const ETH = '0x0000000000000000000000000000000000000000' as const
-export const ADAPTER = '0xC9083d143b2C91bde06A2a854dB481Abe8C4324D' as const
-export const QUOTER = '0x520B8fC1a687eeD97Ad4015c4242A2111d8332aE' as const
+export const ADAPTER = (IS_MAINNET ? MAINNET.adapter : '0xC9083d143b2C91bde06A2a854dB481Abe8C4324D') as `0x${string}`
+export const QUOTER = (IS_MAINNET ? MAINNET.quoter : '0x520B8fC1a687eeD97Ad4015c4242A2111d8332aE') as `0x${string}`
 export const POOL_MANAGER = '0x8366a39CC670B4001A1121B8F6A443A643e40951' as const
 
 /** Tokens the app suggests. Anything else can be found by pasting its address. */
-export type Listed = { address: string; symbol: string; name: string; tiers: [number, number][]; stock?: boolean; image?: string; decimals?: number }
-export const LISTED: Listed[] = [
+export type Listed = { address: string; symbol: string; name: string; tiers: [number, number][]; hooks?: `0x${string}`; stock?: boolean; image?: string; decimals?: number }
+// The mainnet beta lists $FURTIVE (its Pons pool runs a hook) and USDG. No Stock Tokens.
+const MAINNET_LISTED: Listed[] = [
+  { address: '0x61529dF7672D8aCaBb50cBb260978be4dD7C5c59', symbol: 'FURTIVE', name: 'Furtive', tiers: [[0, 200]], hooks: '0xB496109611aAFb4F4B3792fff19F7bc80e5D65Cc', image: '/token-logo.png' },
+  { address: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', symbol: 'USDG', name: 'Global Dollar', tiers: [[100, 1], [500, 10], [3000, 60]], decimals: 6, image: 'https://coin-images.coingecko.com/coins/images/51281/large/GDN_USDG_Token_200x200.png' },
+]
+export const LISTED: Listed[] = IS_MAINNET ? MAINNET_LISTED : [
   { address: '0xAe3917FD6bF7cf6dD378cd4ba3110BeEd841959f', symbol: 'PEEK', name: 'Peek Test Coin', tiers: [[3000, 60]] },
   // Robinhood Stock Tokens from the testnet faucet, in pools Furtive opened at real mainnet prices.
   { address: '0xC9f9c86933092BbbfFF3CCb4b105A4A94bf3Bd4E', symbol: 'TSLA', name: 'Tesla', tiers: [[2900, 60]], stock: true, image: 'https://coin-images.coingecko.com/coins/images/102174112/large/0x322f0929c4625ed5bad873c95208d54e1c003b2d.png' },

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
 import { Screen, Spinner, TopBar, cn, spring } from '@/components/ui'
 import { openLink, tap } from '@/lib/telegram'
+import { IS_MAINNET } from '@/lib/config'
 import { CHART_URL, EXPLORER_URL, FURTIVE_CA, compactUsd, furtiveBalance, furtiveStats, holdsEnough, nextSnapshot, tinyUsd, type FurtiveStats } from '@/lib/furtive-token'
 
 const icons = {
@@ -69,7 +70,7 @@ export function FurtivePage({ onBack }: { onBack: () => void }) {
         <ul className="mt-1">
           {[
             [icons.pct, 'Half off fees for a year', 'Hold 1M at every Friday snapshot', true],
-            [icons.fire, 'Burned every week', '30% of Furtive fees buy it back', false],
+            [icons.fire, 'Burned every week', 'Bought back and burned weekly', false],
             [icons.lock, 'Stake for lower fees', 'Pay less on every trade', true],
           ].map(([icon, t, sub, later]) => (
             <li key={t as string} className="flex items-center gap-3.5 px-1 py-2.5">
@@ -101,7 +102,7 @@ export function FurtivePage({ onBack }: { onBack: () => void }) {
             </motion.button>
           ))}
         </div>
-        <p className="mt-4 px-2 text-center text-[12px] leading-relaxed text-muted-ink">Furtive runs on testnet for now. $FURTIVE lives on mainnet and isn't bought in this app.</p>
+        <p className="mt-4 px-2 text-center text-[12px] leading-relaxed text-muted-ink">{IS_MAINNET ? 'Buy $FURTIVE privately in Trade, like any other token.' : "This is testnet. $FURTIVE lives on mainnet: switch with /mainnet to trade it privately."}</p>
       </div>
     </Screen>
   )

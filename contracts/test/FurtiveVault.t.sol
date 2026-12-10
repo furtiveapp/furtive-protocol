@@ -99,14 +99,18 @@ contract FurtiveVaultTest is Test {
         assertEq(total, type(uint256).max);
     }
 
-    function test_only_base_assets_can_be_deposited() public {
+    function test_any_token_can_be_deposited() public {
         MockERC20 meme = new MockERC20("MEME", 18);
-        meme.mint(alice, 1e18);
+        meme.mint(alice, 1e24);
         vm.startPrank(alice);
-        meme.approve(address(vault), 1e18);
-        vm.expectRevert(FurtiveVault.NotBaseAsset.selector);
-        vault.deposit(address(meme), 1e18, 5, "");
+        meme.approve(address(vault), 1e24);
+        (uint256 c,) = vault.deposit(address(meme), 1e24, 5, "");
         vm.stopPrank();
+        assertTrue(c != 0, "a note was made");
+        assertEq(meme.balanceOf(address(vault)), 1e24, "the vault holds it");
+        (uint256 per, uint256 total) = vault.depositLimits(address(meme));
+        assertEq(per, type(uint256).max, "no limit on other tokens");
+        assertEq(total, type(uint256).max);
     }
 
     function test_eth_sent_directly_is_refused() public {

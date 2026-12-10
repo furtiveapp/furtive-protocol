@@ -34,9 +34,13 @@ interface IPoolStateReader {
  * this contract from the amount it actually received, so no note can ever be
  * worth more than the funds behind it.
  *
- * Launch limits. Only the base assets named at deployment can be deposited
- * directly, up to per-deposit and total limits that double every
- * CAP_PERIOD and disappear after MAX_DOUBLINGS. The schedule is fixed in the
+ * Deposits. Any token can be deposited directly. Every asset is accounted for
+ * on its own, so a strange or hostile token can only ever affect notes of that
+ * same token, never anyone else's funds.
+ *
+ * Launch limits. The two base assets named at deployment are deposited up to
+ * per-deposit and total limits that double every CAP_PERIOD and disappear
+ * after MAX_DOUBLINGS. The schedule is fixed in the
  * code: nobody can raise, lower or switch off a limit. Limits never apply to
  * swaps or withdrawals.
  *
@@ -255,7 +259,7 @@ contract FurtiveVault {
 
     /**
      * @notice Put funds into the vault as a new private note.
-     * @param asset A base asset (address(0) for native ETH).
+     * @param asset Any token, or address(0) for native ETH.
      * @param amount The amount to send. For an ERC-20 the note records what
      *        actually arrived.
      * @param npk The note's one-time public key, Poseidon(pk, blinding).
@@ -292,13 +296,14 @@ contract FurtiveVault {
     }
 
     /**
-     * @notice The deposit limits for `asset` right now. Fixed in code: they double
-     *         every CAP_PERIOD from launch and are gone after MAX_DOUBLINGS.
+     * @notice The deposit limits for `asset` right now. Fixed in code: for the two
+     *         base assets they double every CAP_PERIOD from launch and are gone
+     *         after MAX_DOUBLINGS. Other tokens have no limit.
      */
     function depositLimits(address asset) public view returns (uint256 perDeposit, uint256 total) {
         if (asset == baseAssetA) (perDeposit, total) = (perDepositA, totalA);
         else if (asset == baseAssetB) (perDeposit, total) = (perDepositB, totalB);
-        else revert NotBaseAsset();
+        else return (type(uint256).max, type(uint256).max);
         uint256 doublings = (block.timestamp - launchedAt) / CAP_PERIOD;
         if (doublings >= MAX_DOUBLINGS) return (type(uint256).max, type(uint256).max);
         return (perDeposit << doublings, total << doublings);

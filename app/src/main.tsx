@@ -6,8 +6,10 @@ import '@fontsource/instrument-serif/400-italic.css'
 import './index.css'
 import App from './App'
 import { initTelegram } from './lib/telegram'
+import { initInstall } from './lib/install'
 
 initTelegram()
+initInstall()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

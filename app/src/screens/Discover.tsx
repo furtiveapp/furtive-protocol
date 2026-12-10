@@ -5,6 +5,7 @@ import { marketList, marketSearch, marketStocks, pct, usd, type MarketPool } fro
 import { listedTokens, type Token } from '@/lib/market'
 import { STOCK_LOGOS } from '@/lib/logos'
 import { tap } from '@/lib/telegram'
+import { IS_MAINNET } from '@/lib/config'
 
 type List = 'trending' | 'top' | 'new' | 'stocks'
 const LISTS: [List, string][] = [
@@ -14,7 +15,11 @@ const LISTS: [List, string][] = [
   ['stocks', 'Stocks'],
 ]
 
-export function Discover({ onOpen, onOpenTest }: { onOpen: (p: MarketPool) => void; onOpenTest: (t: Token) => void }) {
+export function Discover(props: { onOpen: (p: MarketPool) => void; onOpenTest: (t: Token) => void }) {
+  return <LiveDiscover {...props} />
+}
+
+function LiveDiscover({ onOpen, onOpenTest }: { onOpen: (p: MarketPool) => void; onOpenTest: (t: Token) => void }) {
   const [list, setList] = useState<List>('trending')
   const [data, setData] = useState<Record<List, MarketPool[] | null>>({ trending: null, top: null, new: null, stocks: null })
   const [error, setError] = useState(false)
@@ -58,7 +63,7 @@ export function Discover({ onOpen, onOpenTest }: { onOpen: (p: MarketPool) => vo
 
   const rows = results ?? data[list]
   // a practice trade goes to a deep test pool, so the first trade always works
-  const practice = test.find((t) => t.stock) ?? null
+  const practice = IS_MAINNET ? null : test.find((t) => t.stock) ?? null
 
   return (
     <div className="px-5 pb-28">
@@ -146,12 +151,19 @@ export function StockLogo({ symbol, size = 44 }: { symbol: string; size?: number
 export function TokenImage({ src, symbol, size = 44, stock = false }: { src: string | null; symbol: string; size?: number; stock?: boolean }) {
   const [broken, setBroken] = useState(false)
   if (stock && STOCK_LOGOS[symbol]) return <StockLogo symbol={symbol} size={size} />
-  if (!src || broken)
+  if (!src || broken) {
+    // no image anywhere yet (most brand-new tokens): a calm tone from the symbol, and its first letter
+    let h = 0
+    for (const c of symbol) h = (h * 31 + c.charCodeAt(0)) % 360
     return (
-      <span style={{ width: size, height: size }} className="grid shrink-0 place-items-center rounded-full bg-ink text-[12px] font-medium text-paper">
-        {symbol.slice(0, 4)}
+      <span
+        style={{ width: size, height: size, background: `linear-gradient(145deg, hsl(${h} 32% 34%), hsl(${(h + 28) % 360} 38% 18%))`, fontSize: size * 0.4 }}
+        className="grid shrink-0 place-items-center rounded-full font-medium text-paper/90 shadow-[inset_0_1px_0_rgba(255,255,255,.14)]"
+      >
+        {(symbol.replace(/[^a-z0-9]/gi, '')[0] ?? '?').toUpperCase()}
       </span>
     )
+  }
   return <img src={src} alt="" onError={() => setBroken(true)} style={{ width: size, height: size }} className="shrink-0 rounded-full bg-paper-2 object-cover" />
 }
 

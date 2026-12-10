@@ -1,0 +1,19 @@
+{
+  "chainId": 4663,
+  "network": "Robinhood Chain mainnet (beta)",
+  "deployedAt": "2026-12-06",
+  "rehearsal": false,
+  "provingKey": "5ac3145e815c84f5b581a39d93b993ca2f3f62517306c955dac32ab417c8d5e0",
+  "FurtiveVault": "0x348c670ABde7d1d41Ec756D2fBE99112F3F2F863",
+  "TransactVerifier": "0x74D3d9782C3035C94CD791082225e9d5175B965E",
+  "UniswapV4Adapter": "0xbEEb0D430F044179a8451d984eacc0383dCF34Fc",
+  "FurtiveQuoter": "0x5BeC5fF4F1B92137e58a82ce1520a3d214Dff72E",
+  "FurtiveFiller": "0xcBe8E6F3d26e43e829A8906206d9b86DB30ee62e",
+  "fromBlock": 131708506,
+  "UniswapV4PoolManager": "0x8366a39CC670B4001A1121B8F6A443A643e40951",
+  "USDG": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+  "treasury": "0xeaf77A091047524B58f8E3Ae1dD265D87a8B42E6",
+  "swapFeeBps": 30,
+  "depositLimits": "ETH 0.05 per deposit / 1 total; USDG 100 / 2,000; double every 14 days, gone after 8 doublings",
+  "deployCostEth": 0.000122340656372
+}
