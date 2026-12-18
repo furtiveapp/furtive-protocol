@@ -1,11 +1,12 @@
-import { useCallback, useRef, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useRef, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { furtiveStats, type FurtiveStats } from '@/lib/furtive-token'
 import { AnimatePresence, motion } from 'motion/react'
 import qrcode from 'qrcode-generator'
 import type { Account } from '@sdk/wallet.mjs'
 import { Action, Button, Check, Icon, Peeker, Screen, Sheet, Spinner, Ticker, ease, spring, cn } from '@/components/ui'
-import { CHAIN, GAS_RESERVE, IS_MAINNET, LISTED, PREVIOUS_VAULT, RELAYER_URL, explorerTx } from '@/lib/config'
-import { addFunds, addTokenFunds, arrivedTokens, rememberToken, depositable, type Arrived, leftInPreviousVault, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
+import { CHAIN, GAS_RESERVE, IS_MAINNET, LISTED, PREVIOUS_VAULT, RELAYER_URL, USDG, explorerTx } from '@/lib/config'
+import { betaStatus } from '@/lib/beta'
+import { depositAddressFor, verifyPrivateCredit, addFunds, addTokenFunds, USDGMoveError, arrivedTokens, rememberToken, depositable, type Arrived, leftInPreviousVault, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
 import { eth, parseAmount, short } from '@/lib/format'
 import { privacyCheck } from '@/lib/privacy'
 import { notify, openLink, pasteText, tap, telegramBack } from '@/lib/telegram'
@@ -396,7 +397,23 @@ export function Qr({ text, label = 'Deposit address QR code' }: { text: string; 
   )
 }
 
+const FromAnotherChain = lazy(() => import('@/flow/FromAnotherChain'))
+const flowEnabled = IS_MAINNET && CHAIN.id === 4663 && (import.meta.env.VITE_FLOW_PRIVY_APP_ID?.trim() || import.meta.env.VITE_FLOW_PREVIEW === '1')
+
 export function AddSheet({ account, wallet, onDone }: { account: Account; wallet: Wallet; onDone: () => void }) {
+  const [crossChain, setCrossChain] = useState(false)
+  const [eligible, setEligible] = useState<Account>()
+  useEffect(() => {
+    if (!flowEnabled) return
+    let active = true
+    betaStatus(account).then((s) => {
+      if (active && s.status === 'unlocked') setEligible(account)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [account])
+  const recipient = useMemo(() => depositAddressFor(account), [account])
+  const currentWallet = recipient === wallet.depositAddress
+  const canFund = eligible === account && flowEnabled && currentWallet
   const [copied, setCopied] = useState(false)
   const [amount, setAmount] = useState<bigint | null>(null)
   const [busy, setBusy] = useState(false)
@@ -425,18 +442,21 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   }
 
   useEffect(() => {
-    depositable(wallet.depositBalance).then(setAmount).catch(() => setAmount(0n))
-  }, [wallet.depositBalance])
+    let current = true
+    setAmount(null)
+    if (currentWallet) depositable(wallet.depositBalance).then(n => current && setAmount(n)).catch(() => current && setAmount(0n))
+    return () => { current = false }
+  }, [wallet.depositBalance, currentWallet])
 
   // The moment a deposit arrives, move it in. Nothing to tap.
   const auto = useRef(false)
   useEffect(() => {
-    if (amount && amount > 0n && !auto.current) {
+    if (currentWallet && !(canFund && crossChain) && amount && amount > 0n && !auto.current) {
       auto.current = true
       move()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [amount])
+  }, [amount, canFund, crossChain, currentWallet])
 
   const copy = async () => {
     try {
@@ -465,6 +485,7 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
     }
   }
 
+  if (!currentWallet) return <p role="status">Checking your deposit address…</p>
   if (done) {
     return (
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-col items-center py-12 text-center">
@@ -486,6 +507,24 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   return (
     <div className="pb-2">
       <h2 className="text-[24px] tracking-[-0.03em]">Add funds</h2>
+      {canFund && (
+        <div role="group" aria-label="Funding route" className="my-4 flex rounded-full bg-paper-2 p-1">
+          {['Robinhood Chain', 'From another chain'].map((label, index) => (
+            <button key={label} type="button" disabled={busy} aria-pressed={crossChain === !!index}
+              onClick={() => setCrossChain(!!index)}
+              className="min-h-11 flex-1 rounded-full px-1 text-[13px] font-medium text-muted aria-pressed:bg-card aria-pressed:text-ink aria-pressed:shadow-sm">
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {canFund && crossChain ? (
+        <Suspense fallback={<p role="status">Loading Spice Flow…</p>}>
+          <FromAnotherChain key={recipient} recipient={recipient}
+            eligible={async () => (await betaStatus(account)).status === 'unlocked' && depositAddressFor(account) === wallet.depositAddress}
+            credit={(payment) => verifyPrivateCredit(account, payment)} onDone={onDone} />
+        </Suspense>
+      ) : <>
       <p className="mt-1.5 text-[14.5px] leading-relaxed text-muted">Send ETH or any token on Robinhood Chain to this address, from any wallet or exchange. It moves into your private balance by itself, and Furtive covers the gas for tokens.</p>
       <p className="mt-2 text-[13px] leading-relaxed font-medium text-ink">Robinhood Chain only. Tokens sent on another network will not show up here.</p>
       {CHAIN.id === 46630 && wallet.depositBalance <= GAS_RESERVE && drip !== 'faucet' ? (
@@ -529,9 +568,10 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
         {arrived > 0n && <span className="text-[15px] tabular">{eth(arrived)} ETH</span>}
       </div>
       {error && <p className="mt-3 text-[13.5px] text-danger">{error}</p>}
-      <TokenArrivals account={account} wallet={wallet} />
+      </>}
+      <TokenArrivals key={wallet.depositAddress} account={account} wallet={wallet} />
 
-      {error && amount ? (
+      {!(canFund && crossChain) && error && amount ? (
         <Button className="mt-5" disabled={busy} onClick={move}>
           {busy ? <Spinner /> : 'Try again'}
         </Button>
@@ -561,14 +601,23 @@ function TokenArrivals({ account, wallet }: { account: Account; wallet: Wallet }
     const next = tokens.find((t) => !state[t.address])
     if (!next || busy.current) return
     busy.current = true
+    const usdg = IS_MAINNET && next.address === USDG
     setState((s) => ({ ...s, [next.address]: 'moving' }))
     addTokenFunds(account, next.address, next.amount)
       .then(({ hash, amount }) => {
         logActivity(account, { kind: 'add', amount: units(amount, next.decimals, 6), symbol: next.symbol, hash, at: Date.now() })
         notify('success')
-        setState((s) => ({ ...s, [next.address]: 'done' }))
+        if (!usdg) return setState((s) => ({ ...s, [next.address]: 'done' }))
+        // A smaller move can succeed if the pool fills while USDG is in flight.
+        // Refresh from the wallet and leave any remainder for an explicit retry.
+        setTokens((ts) => ts.filter((t) => t.address !== next.address))
+        setState((s) => ({ ...s, [next.address]: amount < next.amount ? 'Only part fit in the pool. Move the rest when space opens.' : '' }))
+        setNudge((n) => n + 1)
       })
-      .catch((e) => setState((s) => ({ ...s, [next.address]: friendly(e) })))
+      .catch((e) => {
+        const reason = e instanceof USDGMoveError ? e.message : 'Private credit unconfirmed. Only move the remaining USDG. Do not send again.'
+        setState((s) => ({ ...s, [next.address]: usdg ? reason : friendly(e) }))
+      })
       .finally(() => (busy.current = false))
   }, [tokens, state, account])
 
@@ -595,7 +644,16 @@ function TokenArrivals({ account, wallet }: { account: Account; wallet: Wallet }
           </div>
         )
       })}
-      {tokens.map((t) => (state[t.address] && state[t.address] !== 'moving' && state[t.address] !== 'done' ? <p key={`e${t.address}`} className="px-1 text-[13px] text-danger">{state[t.address]}</p> : null))}
+      {tokens.map((t) => (state[t.address] && state[t.address] !== 'moving' && state[t.address] !== 'done' ? (
+        <div key={`e${t.address}`} className="px-1 text-[13px]">
+          <p className="text-danger">{state[t.address]}</p>
+          {IS_MAINNET && t.address === USDG && (
+            <button type="button" className="mt-2 font-medium underline underline-offset-4" onClick={() => setState((s) => ({ ...s, [t.address]: '' }))}>
+              Move remaining USDG into Furtive
+            </button>
+          )}
+        </div>
+      ) : null))}
       <div className="mt-2 flex items-center gap-2 px-1">
         <input value={paste} onChange={(e) => setPaste(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addPasted()} placeholder="Sent a token? Paste its contract address" className="min-w-0 flex-1 bg-transparent py-2 font-mono text-[13px] outline-none placeholder:font-sans placeholder:text-muted-ink" />
         {/^0x[0-9a-fA-F]{40}$/.test(paste.trim()) && (

@@ -1,0 +1,171 @@
+import { useCallback, useMemo } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import {
+  getChainIdsByNetwork, getChainMeta, getDelegateContract, getTokensForChain, isNativeToken, requireViemChain,
+} from '@spicenet-io/spiceflow-core'
+import { assetCapability, assetPositionId, isSpiceflowError, relayerService, useSpiceSupply, type Asset } from '@spicenet-io/spiceflow-ui'
+import { createPublicClient, http, isAddressEqual, zeroAddress, type Address } from 'viem'
+import { estimateL1Fee } from 'viem/op-stack'
+import { base } from 'viem/chains'
+import { CHAIN, USDG, VAULT } from '../lib/config'
+import { checkLiquidity, deliveryCall, parseBudget, readPlan } from './markets'
+import { rpcOverrides as publicRpc } from './rpc'
+
+export const api = 'https://tx-submission-api.spicenet.io'
+export const rpcOverrides = { ...publicRpc, 4663: CHAIN.rpcUrls.default.http[0] } as Record<number, string>
+export const usdg = { chainId: 4663, address: USDG, decimals: 6, symbol: 'USDG' } as const
+export const networks = getChainIdsByNetwork('mainnet').map(id => {
+  const chain = requireViemChain(id)
+  const url = rpcOverrides[id] ?? getChainMeta(id)?.rpcUrl
+  if (!url) throw Error('Missing RPC for ' + chain.name)
+  return {
+    id, label: id === 56 ? 'BNB Chain' : getChainMeta(id)!.displayName,
+    chain: { ...chain, rpcUrls: { default: { http: [url] } } },
+  }
+})
+const sourceChains = networks.map(n => n.id).filter(id => id !== usdg.chainId)
+export const slippage = 0.01
+
+// The controller requires an owner and balance even for unsigned estimates. Never
+// include these positions in live inventory or enable submission with this account.
+export const previewExecutor = '0x0000000000000000000000000000000000006a7f'
+export const previewSources = networks.filter(n => n.id !== usdg.chainId).flatMap(({ id, chain }) => {
+  const tokens: Pick<Asset, 'address' | 'symbol' | 'name' | 'decimals'>[] = getTokensForChain(id)
+    .map(({ address, symbol, name, decimals }) => ({ address: address as Address, symbol, name, decimals }))
+  if (!tokens.some(t => isNativeToken(t.address))) tokens.push({ address: zeroAddress, ...chain.nativeCurrency })
+  return tokens.map((token): Asset => ({
+    ...token, chainId: id, owner: previewExecutor, location: 'embedded', _source: 'wallet',
+    isNative: isNativeToken(token.address), balance: 1_000_000n * 10n ** BigInt(token.decimals),
+    balanceFormatted: 1_000_000, balanceUsd: 0,
+  })).filter(a => assetCapability(a, 'spend-source', { rpcOverrides, isWhitelistGateActive: false }, usdg).eligible)
+})
+
+type Plan = ReturnType<typeof readPlan>
+export type Review = Plan & { registration: boolean; delegations: number[]; nativeSymbol: string; externalGas?: bigint }
+
+function rpc(id: number) {
+  const network = networks.find(n => n.id === id)!
+  return createPublicClient({ chain: network.chain, transport: http(undefined, { timeout: 8_000, retryCount: 0 }) })
+}
+
+// Mirror the SDK's installed-delegation check for the signature summary. Only the
+// SDK requests authorizations and signs the intent.
+async function needsDelegation(id: number, owner: Address) {
+  const client = rpc(id)
+  const address = getDelegateContract(id)
+  if (!address) throw Error('This chain cannot authorize funding.')
+  const [chainId, code, implementation] = await Promise.all([
+    client.getChainId(), client.getCode({ address: owner }), client.getCode({ address }),
+  ])
+  if (chainId !== id || !implementation || implementation === '0x') throw Error('Check the funding network.')
+  return code?.toLowerCase() !== '0xef0100' + address.slice(2).toLowerCase()
+}
+
+async function externalGas({ source, executor, cap }: Plan) {
+  if (source.location !== 'external') return
+  const client = rpc(source.chainId)
+  const transfer = source.isNative ? { to: executor, value: cap } : deliveryCall(source.address, executor, cap)
+  const tx = { account: source.owner!, ...transfer }
+  const [gas, price, l1] = await Promise.all([
+    client.estimateGas(tx), client.getGasPrice(),
+    source.chainId === base.id ? estimateL1Fee(client, { ...tx, chain: base }) : 0n,
+  ])
+  return gas * price + l1
+}
+
+async function needsRegistration(executor: Address) {
+  try {
+    await relayerService.getWallet(executor)
+    return false
+  } catch (error) {
+    if (isSpiceflowError(error) && (error.context.httpStatus === 400 || error.context.httpStatus === 404) &&
+        /not found/i.test(error.message + String(error.context.responseBody))) return true
+    throw Error('Could not verify your Flow wallet registration.')
+  }
+}
+
+async function inspect(plan: Plan, preview: boolean, signal: AbortSignal): Promise<Review> {
+  const ids = [plan.source.chainId, usdg.chainId]
+  const [, gas, needed, capabilities, registration] = await Promise.all([
+    checkLiquidity(plan.pivot, usdg, plan.gross, signal),
+    externalGas(plan),
+    preview ? [true, true] : Promise.all(ids.map(id => needsDelegation(id, plan.executor))),
+    relayerService.getExecutionCapabilities({ signal }),
+    preview || needsRegistration(plan.executor),
+  ])
+  if (!capabilities.automaticContinuation || !capabilities.admissionBeforeFunding)
+    throw Error('Funding is temporarily unavailable.')
+  return {
+    ...plan, registration, delegations: ids.filter((_, i) => !capabilities.installedUserDelegation || needed[i]),
+    nativeSymbol: requireViemChain(plan.source.chainId).nativeCurrency.symbol, externalGas: gas,
+  }
+}
+
+type Params = {
+  source: Asset | null
+  amount: string
+  recipient: Address
+  executor: Address
+  preview?: boolean
+  submitDisabled?: boolean
+  beforeSubmit: (review: Review) => Promise<void>
+  onSuccess: (hash: string) => Promise<void>
+}
+
+export function useFundingQuote({
+  source, amount, recipient, executor, preview = false, beforeSubmit, onSuccess, submitDisabled,
+}: Params) {
+  const cap = source ? parseBudget(amount, source.decimals) : 0n
+  const selectedAsset = useMemo(() => source && cap > 0n ? { asset: source, amount } : null, [source, amount, cap])
+  const buildActionCalls = useCallback((net: bigint) => [deliveryCall(USDG, recipient, net)], [recipient])
+  const flow = useSpiceSupply({
+    amountDirection: 'input-inclusive', selectedAsset, destinationToken: usdg, recipient, sourceChains,
+    includeExternalWalletAssets: true, includeCrossChainEmbeddedAssets: true, maxSlippage: slippage,
+    quoteOnlyAccount: preview ? previewExecutor : undefined, buildActionCalls,
+    submitDisabled: preview || submitDisabled, onSuccess,
+    async beforeSubmit(accepted) {
+      if (preview || submitDisabled || error || !review || relayerService.getBaseUrl() !== api ||
+          accepted.operationKey !== review.operationKey || accepted.feeQuote !== flow.feeQuote)
+        throw Error('Review the current wallet and quote.')
+      const fresh = await inspect(review, false, AbortSignal.timeout(12_000))
+      if (fresh.registration !== review.registration || fresh.delegations.join() !== review.delegations.join())
+        throw Error('The wallet authorizations changed. Review the quote again.')
+      await beforeSubmit(review)
+    },
+  })
+
+  const sources = preview ? previewSources : flow.assets.selectable.filter(a => {
+    const owner = a.location === 'external' ? flow.assets.externalAddress : executor
+    return a._source === 'wallet' && sourceChains.includes(a.chainId) && a.owner && owner &&
+      isAddressEqual(a.owner, owner) && !isAddressEqual(a.owner, recipient) && !a.balanceError && !a.balanceStatus
+  })
+  let plan: Plan | undefined
+  let error = flow.fees.error || flow.quote.quoteError || flow.capability?.reason || null
+  if (source && cap > 0n && flow.fees.ready && !error) {
+    const current = sources.find(a => assetPositionId(a) === assetPositionId(source))
+    if (CHAIN.id !== usdg.chainId || [zeroAddress, VAULT, executor].some(a => isAddressEqual(recipient, a)) ||
+        (!preview && (isAddressEqual(executor, previewExecutor) || !flow.assets.embeddedWalletAddress ||
+          !isAddressEqual(flow.assets.embeddedWalletAddress, executor))))
+      error = 'Check your funding wallet and Furtive address.'
+    else if (!current || !current.owner || !source.owner || !isAddressEqual(current.owner, source.owner) ||
+        !isAddressEqual(current.address, source.address) || current.location !== source.location ||
+        current.chainId !== source.chainId || current.decimals !== source.decimals || current.balance < cap)
+      error = 'Check the available balance and selected wallet.'
+    else {
+      try { plan = readPlan(flow, source, cap, recipient, executor, USDG) }
+      catch { error = 'Unable to verify this USDG quote.' }
+    }
+  }
+  const checks = useQuery({
+    queryKey: ['furtive-quote', preview, recipient, executor, plan?.operationKey, plan?.withdrawalKey, plan?.net.toString()],
+    enabled: !!plan,
+    queryFn: ({ signal }) => inspect(plan!, preview, AbortSignal.any([signal, AbortSignal.timeout(12_000)])),
+    retry: 1, refetchInterval: 30_000, gcTime: 0,
+  })
+  if (plan && checks.error)
+    error = checks.error.message.length < 100 ? checks.error.message : 'Could not verify the USDG route.'
+  if (error && /parent posting fees|parent fee accounting/i.test(error))
+    error = 'Network fees are unavailable on this chain. Choose a different network.'
+  const review = plan && !error && checks.data ? checks.data : null
+  return { flow, sources, review, error }
+}

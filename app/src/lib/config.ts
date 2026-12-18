@@ -64,9 +64,10 @@ export const POOL_MANAGER = '0x8366a39CC670B4001A1121B8F6A443A643e40951' as cons
 /** Tokens the app suggests. Anything else can be found by pasting its address. */
 export type Listed = { address: string; symbol: string; name: string; tiers: [number, number][]; hooks?: `0x${string}`; stock?: boolean; image?: string; decimals?: number }
 // The mainnet beta lists $FURTIVE (its Pons pool runs a hook) and USDG. No Stock Tokens.
+export const USDG = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168' as const
 const MAINNET_LISTED: Listed[] = [
   { address: '0x61529dF7672D8aCaBb50cBb260978be4dD7C5c59', symbol: 'FURTIVE', name: 'Furtive', tiers: [[0, 200]], hooks: '0xB496109611aAFb4F4B3792fff19F7bc80e5D65Cc', image: '/token-logo.png' },
-  { address: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', symbol: 'USDG', name: 'Global Dollar', tiers: [[100, 1], [500, 10], [3000, 60]], decimals: 6, image: 'https://coin-images.coingecko.com/coins/images/51281/large/GDN_USDG_Token_200x200.png' },
+  { address: USDG, symbol: 'USDG', name: 'Global Dollar', tiers: [[100, 1], [500, 10], [3000, 60]], decimals: 6, image: 'https://coin-images.coingecko.com/coins/images/51281/large/GDN_USDG_Token_200x200.png' },
 ]
 export const LISTED: Listed[] = IS_MAINNET ? MAINNET_LISTED : [
   { address: '0xAe3917FD6bF7cf6dD378cd4ba3110BeEd841959f', symbol: 'PEEK', name: 'Peek Test Coin', tiers: [[3000, 60]] },

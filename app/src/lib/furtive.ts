@@ -1,10 +1,10 @@
 // What the app does with the vault: read the private balance, add funds, send out.
-import { createPublicClient, createWalletClient, encodeAbiParameters, http, parseAbi, getAddress, type Address } from 'viem'
+import { createPublicClient, createWalletClient, encodeAbiParameters, http, parseAbi, parseAbiItem, parseEventLogs, getAddress, isAddressEqual, formatUnits, type Address, type Hex, type TransactionReceipt } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { createNote } from '@sdk/core.mjs'
 import { sealNote, decoyNote, type Account } from '@sdk/wallet.mjs'
 import { readVault, findNotes, balances, myTrades, type OwnedNote } from '@sdk/chain.mjs'
-import { CHAIN, VAULT, VAULT_FROM_BLOCK, PREVIOUS_VAULT, RELAYER_URL, ETH, GAS_RESERVE, ZK, ADAPTER, NETWORK, storeKey } from './config'
+import { CHAIN, VAULT, VAULT_FROM_BLOCK, PREVIOUS_VAULT, RELAYER_URL, ETH, USDG, GAS_RESERVE, ZK, ADAPTER, NETWORK, storeKey } from './config'
 import { POOL_KEY, type PoolKey } from './market'
 
 // Robinhood Chain makes a block about every quarter second, so look for results that often.
@@ -14,15 +14,21 @@ const VAULT_ABI = parseAbi([
   'function deposit(address asset, uint256 amount, uint256 npk, bytes encryptedNote) payable returns (uint256, uint256)',
   'function depositLimits(address asset) view returns (uint256 perDeposit, uint256 total)',
   'function held(address asset) view returns (uint256)',
+  'function escrowed(address asset) view returns (uint256)',
+  'event Deposited(address indexed asset, uint256 amount, uint256 commitment, uint256 leafIndex, bytes encryptedNote)',
   'struct ExtData { address recipient; address relayer; uint256 relayerFee; address adapter; address assetOut; uint256 minOut; uint256 outNpk; uint256 deadline; bytes adapterData; bytes[2] encryptedOutputs; bytes encryptedSwapNote; }',
   'function extDataHash(ExtData ext) pure returns (uint256)',
 ])
 
 export type Wallet = { notes: OwnedNote[]; balance: Map<bigint, bigint>; depositAddress: Address; depositBalance: bigint }
 
+export function depositAddressFor(account: Account) {
+  return privateKeyToAccount(account.depositKey).address
+}
+
 /** Everything the home screen shows, read fresh from the chain. */
 export async function loadWallet(account: Account): Promise<Wallet> {
-  const depositAddress = privateKeyToAccount(account.depositKey).address
+  const depositAddress = depositAddressFor(account)
   const [state, depositBalance] = await Promise.all([
     vault(true),
     client.getBalance({ address: depositAddress }),
@@ -88,6 +94,81 @@ const ERC20_ABI = parseAbi([
 ])
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 const SPAN = 30_000n // the most blocks the public RPC searches in one request
+const transferEvent = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)')
+
+// FurtiveVault.deposit checks held + escrowed + amount against the total.
+// Pin every read to the same fresh block, including the deposit wallet balance.
+export async function readFundingCapacity(address: Address) {
+  if (isAddressEqual(address, VAULT) || isAddressEqual(address, ETH)) throw new Error('Invalid Furtive deposit address.')
+  const [chainId, blockNumber] = await Promise.all([client.getChainId(), client.getBlockNumber({ cacheTime: 0 })])
+  if (CHAIN.id !== 4663 || chainId !== 4663) throw new Error('Use Robinhood Chain mainnet for USDG deposits.')
+  const vault = { blockNumber, address: VAULT, abi: VAULT_ABI, args: [USDG] } as const
+  const token = { blockNumber, address: USDG, abi: ERC20_ABI } as const
+  const [[per, total], held, escrowed, pending, decimals] = await Promise.all([
+    client.readContract({ ...vault, functionName: 'depositLimits' }),
+    client.readContract({ ...vault, functionName: 'held' }),
+    client.readContract({ ...vault, functionName: 'escrowed' }),
+    client.readContract({ ...token, functionName: 'balanceOf', args: [address] }),
+    client.readContract({ ...token, functionName: 'decimals' }),
+  ])
+  if (decimals !== 6) throw new Error('Could not verify USDG on Robinhood Chain.')
+  const room = total > held + escrowed ? total - held - escrowed : 0n
+  return { per, total, held, escrowed, room, available: per < room ? per : room, pending, blockNumber }
+}
+
+export async function assertFundingCapacity(address: Address, net: bigint) {
+  const capacity = await readFundingCapacity(address)
+  if (capacity.pending) throw new Error('USDG is already at your deposit address. Move it into Furtive before sending more.')
+  if (!capacity.available) throw new Error('The USDG pool is full. Try again later.')
+  if (net <= 0n || net > capacity.available) throw new Error(`Furtive can accept up to ${formatUnits(capacity.available, 6)} USDG right now.`)
+  return capacity
+}
+
+function usdgTransfers(receipt: TransactionReceipt) {
+  return parseEventLogs({ abi: [transferEvent], logs: receipt.logs.filter((l) => isAddressEqual(l.address, USDG)) })
+}
+
+// An approval, a balance change or even a transfer to the vault is not a private
+// credit. Verify the matching note opens and recomputes for this Furtive account.
+async function creditedUSDG(account: Account, address: Address, receipt: TransactionReceipt, amount: bigint) {
+  if (receipt.status !== 'success' || !receipt.to || !isAddressEqual(receipt.to, VAULT) || !isAddressEqual(receipt.from, address)) return false
+  if (!usdgTransfers(receipt).some(({ args }) => isAddressEqual(args.from, address) && isAddressEqual(args.to, VAULT) && args.value === amount)) return false
+  const deposited = parseEventLogs({ abi: VAULT_ABI, eventName: 'Deposited', logs: receipt.logs.filter((l) => isAddressEqual(l.address, VAULT)) })
+  const leaves = deposited.filter(({ args }) => isAddressEqual(args.asset, USDG) && args.amount === amount)
+    .map(({ args }) => ({ index: args.leafIndex, commitment: args.commitment, sealed: args.encryptedNote, asset: BigInt(USDG), amount }))
+  // Prove historical credit, including a note already spent since that deposit.
+  return (await findNotes(account, { leaves, spent: new Set() })).length === 1
+}
+
+/** Recheck an original delivery after an interruption. Never sign or send here. */
+export async function verifyPrivateCredit(account: Account, delivery: { hash: Hex; amount: bigint }): Promise<bigint> {
+  if (CHAIN.id !== 4663 || (await client.getChainId()) !== 4663 || delivery.amount <= 0n) throw new Error('Cannot verify this USDG delivery.')
+  const address = depositAddressFor(account)
+  const paid = await client.getTransactionReceipt({ hash: delivery.hash })
+  if (paid.status !== 'success' || paid.transactionHash !== delivery.hash || !usdgTransfers(paid).some(({ args }) => isAddressEqual(args.to, address) && args.value === delivery.amount)) {
+    throw new Error('Could not verify this delivery to your Furtive deposit address.')
+  }
+  const head = await client.getBlockNumber({ cacheTime: 0 })
+  let credited = 0n
+  const seen = new Set<Hex>()
+  for (let fromBlock = paid.blockNumber; fromBlock <= head; fromBlock += SPAN) {
+    const end = fromBlock + SPAN - 1n
+    const transfers = await client.getLogs({ address: USDG, event: transferEvent, args: { from: address }, strict: true, fromBlock, toBlock: end < head ? end : head })
+    for (const t of transfers) {
+      if (t.blockNumber < paid.blockNumber || (t.blockNumber === paid.blockNumber && t.transactionIndex <= paid.transactionIndex)) continue
+      if (t.removed || !t.args.value || seen.has(t.transactionHash)) continue
+      seen.add(t.transactionHash)
+      const receipt = await client.getTransactionReceipt({ hash: t.transactionHash })
+      if (receipt.transactionHash !== t.transactionHash || receipt.blockNumber !== t.blockNumber || receipt.transactionIndex !== t.transactionIndex) {
+        throw new Error('Could not verify the USDG deposit receipt.')
+      }
+      if (!(await creditedUSDG(account, address, receipt, t.args.value))) return credited
+      credited += t.args.value
+      if (credited >= delivery.amount) return delivery.amount
+    }
+  }
+  return credited
+}
 
 export type Arrived = { address: Address; symbol: string; decimals: number; amount: bigint }
 
@@ -145,6 +226,8 @@ export function rememberToken(depositAddress: Address, token: Address) {
   } catch {}
 }
 
+export class USDGMoveError extends Error {}
+
 /**
  * Moves a token from the deposit wallet into the vault as a private note. If the
  * wallet has no ETH for the two small transactions, Furtive covers it first.
@@ -152,10 +235,25 @@ export function rememberToken(depositAddress: Address, token: Address) {
 export async function addTokenFunds(account: Account, token: Address, amount: bigint) {
   const signer = privateKeyToAccount(account.depositKey)
   const wallet = createWalletClient({ chain: CHAIN, transport: http(), account: signer })
-  const [per, total] = await client.readContract({ address: VAULT, abi: VAULT_ABI, functionName: 'depositLimits', args: [token] })
-  const held = await client.readContract({ address: VAULT, abi: VAULT_ABI, functionName: 'held', args: [token] })
-  const room = total > held ? total - held : 0n
-  const move = [amount, per, room].reduce((a, b) => (b < a ? b : a))
+  let move: bigint
+  const usdg = CHAIN.id === 4663 && isAddressEqual(token, USDG)
+  if (usdg) {
+    const { available, pending, blockNumber } = await readFundingCapacity(signer.address)
+    if (!pending) throw new USDGMoveError('No USDG remains at your deposit address.')
+    if (!available) throw new USDGMoveError('The USDG pool is full. Try again when space opens.')
+    // On reopening the sheet an earlier move may still be waiting for a block.
+    const [confirmed, queued] = await Promise.all([
+      client.getTransactionCount({ address: signer.address, blockNumber }),
+      client.getTransactionCount({ address: signer.address, blockTag: 'pending' }),
+    ])
+    if (confirmed !== queued) throw new USDGMoveError('Another move is in progress. Wait for it to finish before trying again.')
+    move = [amount, pending, available].reduce((a, b) => (b < a ? b : a))
+  } else {
+    const [per, total] = await client.readContract({ address: VAULT, abi: VAULT_ABI, functionName: 'depositLimits', args: [token] })
+    const held = await client.readContract({ address: VAULT, abi: VAULT_ABI, functionName: 'held', args: [token] })
+    const room = total > held ? total - held : 0n
+    move = [amount, per, room].reduce((a, b) => (b < a ? b : a))
+  }
   if (move <= 0n) throw new Error('The beta pool is full for this token right now. Try again later.')
 
   const gasPrice = await client.getGasPrice()
@@ -181,7 +279,8 @@ export async function addTokenFunds(account: Account, token: Address, amount: bi
   const hash = await wallet.writeContract({ address: VAULT, abi: VAULT_ABI, functionName: 'deposit', args })
   const receipt = await client.waitForTransactionReceipt({ hash })
   if (receipt.status !== 'success') throw new Error('The move did not go through. Your token is still at your deposit address.')
-  return { hash, amount: move }
+  if (usdg && !(await creditedUSDG(account, signer.address, receipt, move))) throw new USDGMoveError('Could not verify your USDG note. Check your private balance before trying again.')
+  return { hash: receipt.transactionHash, amount: move }
 }
 
 /** Picks at most two notes that cover `amount`, largest first. */
