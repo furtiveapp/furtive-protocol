@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  getChainIdsByNetwork, getChainMeta, getDelegateContract, getTokensForChain, isNativeToken, requireViemChain,
+  getChainIdsByNetwork, getChainMeta, getDelegateContract, getTokensForChain, isNativeToken, NATIVE_TOKEN_ADDRESS, requireViemChain,
 } from '@spicenet-io/spiceflow-core'
 import { assetCapability, assetPositionId, isSpiceflowError, relayerService, useSpiceSupply, type Asset } from '@spicenet-io/spiceflow-ui'
 import { createPublicClient, http, isAddressEqual, zeroAddress, type Address } from 'viem'
@@ -9,11 +9,13 @@ import { estimateL1Fee } from 'viem/op-stack'
 import { base } from 'viem/chains'
 import { CHAIN, USDG, VAULT } from '../lib/config'
 import { checkLiquidity, deliveryCall, parseBudget, readPlan } from './markets'
+import { ethCall, type VaultTerms } from './delivery'
 import { rpcOverrides as publicRpc } from './rpc'
 
 export const api = 'https://tx-submission-api.spicenet.io'
 export const rpcOverrides = { ...publicRpc, 4663: CHAIN.rpcUrls.default.http[0] } as Record<number, string>
 export const usdg = { chainId: 4663, address: USDG, decimals: 6, symbol: 'USDG' } as const
+const nativeEth = { chainId: 4663, address: NATIVE_TOKEN_ADDRESS, decimals: 18, symbol: 'ETH' } as const
 export const networks = getChainIdsByNetwork('mainnet').map(id => {
   const chain = requireViemChain(id)
   const url = rpcOverrides[id] ?? getChainMeta(id)?.rpcUrl
@@ -37,7 +39,7 @@ export const previewSources = networks.filter(n => n.id !== usdg.chainId).flatMa
     ...token, chainId: id, owner: previewExecutor, location: 'embedded', _source: 'wallet',
     isNative: isNativeToken(token.address), balance: 1_000_000n * 10n ** BigInt(token.decimals),
     balanceFormatted: 1_000_000, balanceUsd: 0,
-  })).filter(a => assetCapability(a, 'spend-source', { rpcOverrides, isWhitelistGateActive: false }, usdg).eligible)
+  })).filter(a => assetCapability(a, 'spend-source', { rpcOverrides, isWhitelistGateActive: false }, nativeEth).eligible)
 })
 
 type Plan = ReturnType<typeof readPlan>
@@ -110,6 +112,7 @@ async function inspect(plan: Plan, preview: boolean, signal: AbortSignal): Promi
 }
 
 type Params = {
+  terms?: VaultTerms
   source: Asset | null
   amount: string
   recipient: Address
@@ -121,13 +124,18 @@ type Params = {
 }
 
 export function useFundingQuote({
-  source, amount, recipient, executor, preview = false, beforeSubmit, onSuccess, submitDisabled,
+  source, amount, recipient, executor, terms, preview = false, beforeSubmit, onSuccess, submitDisabled,
 }: Params) {
   const cap = source ? parseBudget(amount, source.decimals) : 0n
   const selectedAsset = useMemo(() => source && cap > 0n ? { asset: source, amount } : null, [source, amount, cap])
-  const buildActionCalls = useCallback((net: bigint) => [deliveryCall(USDG, recipient, net)], [recipient])
+  const nonce = terms?.nonce
+  const reserve = terms?.reserve
+  const buildActionCalls = useCallback((net: bigint) => {
+    if (nonce === undefined || reserve === undefined) throw Error('Waiting for the ETH deposit fee.')
+    return [ethCall(recipient, net, { nonce, reserve })]
+  }, [recipient, nonce, reserve])
   const flow = useSpiceSupply({
-    amountDirection: 'input-inclusive', selectedAsset, destinationToken: usdg, recipient, sourceChains,
+    amountDirection: 'input-inclusive', selectedAsset: terms ? selectedAsset : null, destinationToken: nativeEth, recipient, sourceChains,
     includeExternalWalletAssets: true, includeCrossChainEmbeddedAssets: true, maxSlippage: slippage,
     quoteOnlyAccount: preview ? previewExecutor : undefined, buildActionCalls,
     submitDisabled: preview || submitDisabled, onSuccess,
@@ -149,7 +157,7 @@ export function useFundingQuote({
   })
   let plan: Plan | undefined
   let error = flow.fees.error || flow.quote.quoteError || flow.capability?.reason || null
-  if (source && cap > 0n && flow.fees.ready && !error) {
+  if (source && terms && cap > 0n && flow.fees.ready && !error) {
     const current = sources.find(a => assetPositionId(a) === assetPositionId(source))
     if (CHAIN.id !== usdg.chainId || [zeroAddress, VAULT, executor].some(a => isAddressEqual(recipient, a)) ||
         (!preview && (isAddressEqual(executor, previewExecutor) || !flow.assets.embeddedWalletAddress ||
@@ -160,12 +168,12 @@ export function useFundingQuote({
         current.chainId !== source.chainId || current.decimals !== source.decimals || current.balance < cap)
       error = 'Check the available balance and selected wallet.'
     else {
-      try { plan = readPlan(flow, source, cap, recipient, executor, USDG) }
-      catch { error = 'Unable to verify this USDG quote.' }
+      try { plan = readPlan(flow, source, cap, recipient, executor, USDG, terms) }
+      catch { error = 'Unable to verify this ETH quote.' }
     }
   }
   const checks = useQuery({
-    queryKey: ['furtive-quote', preview, recipient, executor, plan?.operationKey, plan?.withdrawalKey, plan?.net.toString()],
+    queryKey: ['furtive-quote', preview, recipient, executor, plan?.operationKey, plan?.withdrawalKey, plan?.net.toString(), nonce, reserve?.toString()],
     enabled: !!plan,
     queryFn: ({ signal }) => inspect(plan!, preview, AbortSignal.any([signal, AbortSignal.timeout(12_000)])),
     retry: 1, refetchInterval: 30_000, gcTime: 0,

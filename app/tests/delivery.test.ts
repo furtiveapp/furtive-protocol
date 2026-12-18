@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { getEscrowContractAddress, SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT } from '@spicenet-io/spiceflow-core'
 import { type AcceptedActionStatus } from '@spicenet-io/spiceflow-ui'
 import { encodeAbiParameters, keccak256, pad, parseAbiParameters, toHex, type Address, type TransactionReceipt } from 'viem'
-import { fundingHistoryKey, originalPayout, readDelivery, reconcileFunding, unfundedCancellation } from '../src/flow/delivery'
+import { ethCall, fundingHistoryKey, originalPayout, readDelivery, reconcileFunding, unfundedCancellation } from '../src/flow/delivery'
 
 const token = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168'
 const payer = '0x2222222222222222222222222222222222222222'
@@ -126,4 +126,111 @@ test('a verified payout elsewhere and an unfunded cancellation neither hide nor 
     async id => { reads.push(id); return 'cancelled' })
   assert.deepEqual(reads, [blockHash, 'unfunded', hash])
   assert.deepEqual(result, { action: latest, paid: { hash, amount: net }, stopped: false })
+})
+
+
+const terms = { nonce: 2, reserve: 22_000_000_000_000n }
+const native = 309_965_687_112_695n
+const nativePlan = { ...plan, ...terms, net: native, swapInput: net, platform: 24_959n, gas: 15_170n, bridge: 0n }
+
+function ethReceipt(to: Address = recipient, amount = native, metadata = terms) {
+  const proof = receipt()
+  // The non-fee USDG transfer goes to a pool, never to the deposit wallet.
+  const pool = proof.logs[4]
+  pool.topics[2] = pad(other)
+  const payment = ethCall(to, amount, metadata)
+  const call = {
+    ...pool, address: payer, logIndex: 5,
+    topics: [keccak256(toHex('CallExecuted(address,address,address,uint256,bytes,bytes)')), pad(other), pad(payer), pad(to)],
+    data: encodeAbiParameters(parseAbiParameters('uint256,bytes,bytes'), [amount, payment.data, '0x']),
+  }
+  const batch = {
+    ...pool, address: payer, logIndex: 6,
+    topics: [keccak256(toHex('BatchExecuted(uint256,(address,uint256,bytes)[])')), pad(toHex(100n))],
+    data: encodeAbiParameters(parseAbiParameters('(address,uint256,bytes)[]'), [[[to, amount, payment.data]]]),
+  }
+  proof.logs.push(call as typeof pool, batch as typeof pool)
+  return proof
+}
+
+test('native delivery requires the last executed ETH call, reviewed USDG debit and original vault terms', () => {
+  const incomplete = ethReceipt()
+  incomplete.logs.splice(5, 1)
+  assert.throws(() => readDelivery(incomplete, hash, token, payer, recipient))
+  const proof = ethReceipt()
+  const result = { hash, recipient, amount: native, ...terms }
+  assert.deepEqual(readDelivery(proof, hash, token, payer, recipient, nativePlan), result)
+  assert.deepEqual(readDelivery(proof, hash, token, payer, recipient), result)
+  assert.equal(readDelivery(ethReceipt(other), hash, token, payer, recipient), null)
+  for (const bad of [
+    receipt(), ethReceipt(other), ethReceipt(recipient, native - 1n),
+    ethReceipt(recipient, native, { ...terms, nonce: 3 }),
+    ethReceipt(recipient, native, { ...terms, reserve: terms.reserve + 1n }),
+  ]) assert.throws(() => readDelivery(bad, hash, token, payer, recipient, nativePlan))
+  for (const changed of [{ platform: 1n }, { gas: 1n }, { swapInput: net + 1n }, { gross: gross + 1n }]) {
+    assert.throws(() => readDelivery(proof, hash, token, payer, recipient, { ...nativePlan, ...changed }))
+  }
+})
+
+test('rejects spoofed ETH events, mismatched final batch, duplicate native calls and missing settlement', () => {
+  for (const mutate of [
+    (r: TransactionReceipt) => { r.logs[5].address = other },
+    (r: TransactionReceipt) => { r.logs[5].topics[2] = pad(other) },
+    (r: TransactionReceipt) => { r.logs[5].removed = true },
+    (r: TransactionReceipt) => { r.logs[6] = ethReceipt(other).logs[6] },
+    (r: TransactionReceipt) => { r.logs[6].blockHash = hash },
+    (r: TransactionReceipt) => r.logs.push(r.logs[5]),
+    (r: TransactionReceipt) => r.logs.splice(4, 1),
+    (r: TransactionReceipt) => r.logs.splice(1, 1),
+  ]) {
+    const r = ethReceipt()
+    mutate(r)
+    assert.throws(() => readDelivery(r, hash, token, payer, recipient, nativePlan))
+  }
+})
+
+test('the direct watcher never sweeps a tagged payment on a used nonce without verified private credit', async t => {
+  // Reuse the real receipt decoder, with only the public RPC boundary stubbed.
+  const { createServer } = await import('vite')
+  const { resolve } = await import('node:path')
+  Object.defineProperty(globalThis, 'localStorage', { value: { getItem: (key: string) => key === 'furtive.network' ? 'mainnet' : null }, configurable: true })
+  const vite = await createServer({
+    configFile: false, envFile: false,
+    define: { 'import.meta.env.VITE_MAINNET_OPEN': '"1"' },
+    resolve: {
+      alias: { '@sdk': resolve('../sdk/src') },
+      dedupe: ['viem', 'poseidon-lite', '@zk-kit/lean-imt', '@scure/bip39', '@noble/hashes'],
+    },
+    server: { middlewareMode: true, hmr: false, watch: null, fs: { allow: [resolve('..')] } },
+    optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { client } = await vite.ssrLoadModule('/src/lib/furtive.ts')
+  const { classifyArrival } = await vite.ssrLoadModule('/src/flow/recovery.ts')
+  const toBlock = 30_050n
+  const payment = ethCall(recipient, native, terms)
+  let earlier = 0n
+  const event = { address: payer, transactionHash: hash, args: payment, removed: false }
+  Object.assign(client, {
+    getBlockNumber: async () => toBlock,
+    getChainId: async () => 4663,
+    getBlock: async () => ({ hash: blockHash }),
+    getTransactionCount: async () => terms.nonce + 1,
+    getBalance: async (r: { blockNumber: bigint }) => r.blockNumber === toBlock ? native : earlier,
+    getLogs: async (r: { fromBlock: bigint; toBlock: bigint; args: { to: Address } }) => {
+      assert.equal(r.toBlock - r.fromBlock, 29_999n)
+      assert.equal(r.args.to, recipient)
+      return [event]
+    },
+    getTransactionReceipt: async () => ethReceipt(),
+  })
+  const check = (credit: bigint) => classifyArrival(recipient, native, async () => credit)
+  assert.equal(await check(0n), 'flow')
+  assert.equal(await check(native - terms.reserve - 1n), 'flow')
+  assert.equal(await check(native - terms.reserve), 'direct')
+  event.removed = true
+  assert.equal(await check(0n), 'direct')
+  earlier = native
+  assert.equal(await check(0n), 'older')
+  await assert.rejects(classifyArrival(recipient, native + 1n, async () => 0n), /balance changed/)
 })

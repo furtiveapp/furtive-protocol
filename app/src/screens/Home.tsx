@@ -6,7 +6,7 @@ import type { Account } from '@sdk/wallet.mjs'
 import { Action, Button, Check, Icon, Peeker, Screen, Sheet, Spinner, Ticker, ease, spring, cn } from '@/components/ui'
 import { CHAIN, GAS_RESERVE, IS_MAINNET, LISTED, PREVIOUS_VAULT, RELAYER_URL, USDG, explorerTx } from '@/lib/config'
 import { betaStatus } from '@/lib/beta'
-import { depositAddressFor, verifyPrivateCredit, addFunds, addTokenFunds, USDGMoveError, arrivedTokens, rememberToken, depositable, type Arrived, leftInPreviousVault, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
+import { depositAddressFor, verifyEthCredit, moveEthDelivery, addFunds, addTokenFunds, USDGMoveError, arrivedTokens, rememberToken, depositable, type Arrived, leftInPreviousVault, ethUsd, friendly, loadActivity, logActivity, sendOut, type Activity, type Stage, type Wallet } from '@/lib/furtive'
 import { eth, parseAmount, short } from '@/lib/format'
 import { privacyCheck } from '@/lib/privacy'
 import { notify, openLink, pasteText, tap, telegramBack } from '@/lib/telegram'
@@ -402,8 +402,7 @@ const FromAnotherChain = lazy(() => import('@/flow/FromAnotherChain'))
 const flowEnabled = IS_MAINNET && CHAIN.id === 4663 &&
   (import.meta.env.VITE_FLOW_PRIVY_APP_ID?.trim().length === 25 || import.meta.env.VITE_FLOW_PREVIEW === '1')
 
-// A failed lazy import or wallet provider must leave the native route and
-// Furtive's token arrival handler mounted.
+// A failed import or wallet provider must leave the direct route accessible.
 class FlowBoundary extends Component<{ children: ReactNode }> {
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
@@ -429,7 +428,15 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   const currentWallet = recipient === wallet.depositAddress
   const canFund = eligible === account && flowEnabled && currentWallet
   const [copied, setCopied] = useState(false)
-  const [amount, setAmount] = useState<bigint | null>(null)
+  const [arrival, setArrival] = useState<{
+    recipient: string; balance: bigint; amount: bigint; kind: 'flow' | 'direct' | 'older' | 'unknown'
+  }>()
+  const [retry, setRetry] = useState(0)
+  const [flowBusy, setFlowBusy] = useState(false)
+  const [tokenBusy, setTokenBusy] = useState(false)
+  const direct = !(canFund && crossChain)
+  const checked = direct && arrival?.recipient === recipient && arrival.balance === wallet.depositBalance ? arrival : null
+  const amount = checked?.amount
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(false)
   const [moved, setMoved] = useState<{ amount: bigint; fee: bigint } | null>(null)
@@ -455,22 +462,33 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
     }
   }
 
+  // The ordinary ETH and token watchers also use the deposit account nonce.
+  // Keep them out of the way of an interrupted or in-flight Flow deposit.
   useEffect(() => {
+    setArrival(undefined)
+    if (!currentWallet || !direct) return
     let current = true
-    setAmount(null)
-    if (currentWallet) depositable(wallet.depositBalance).then(n => current && setAmount(n)).catch(() => current && setAmount(0n))
+    const balance = wallet.depositBalance
+    async function check() {
+      const kind = flowEnabled && balance > GAS_RESERVE
+        ? await (await import('@/flow/recovery')).classifyArrival(recipient, balance, paid => verifyEthCredit(account, paid)) : 'direct'
+      const amount = kind === 'flow' || balance <= GAS_RESERVE ? 0n : await depositable(balance)
+      if (current) setArrival({ recipient, balance, amount, kind })
+    }
+    check().catch(() => {
+      if (current) setArrival({ recipient, balance, amount: 0n, kind: 'unknown' })
+    })
     return () => { current = false }
-  }, [wallet.depositBalance, currentWallet])
+  }, [wallet.depositBalance, currentWallet, recipient, direct, retry, account])
 
-  // The moment a deposit arrives, move it in. Nothing to tap.
   const auto = useRef(false)
   useEffect(() => {
-    if (currentWallet && !(canFund && crossChain) && amount && amount > 0n && !auto.current) {
+    if (currentWallet && checked?.kind === 'direct' && amount && amount > 0n && !auto.current && !tokenBusy && !flowBusy) {
       auto.current = true
-      move()
+      void move()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [amount, canFund, crossChain, currentWallet])
+  }, [checked, amount, currentWallet, tokenBusy, flowBusy])
 
   const copy = async () => {
     try {
@@ -482,7 +500,7 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   }
 
   const move = async () => {
-    if (!amount) return
+    if (!amount || busy || tokenBusy || flowBusy) return
     setBusy(true)
     setError(null)
     try {
@@ -524,7 +542,7 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
       {canFund && (
         <div role="group" aria-label="Funding route" className="my-4 flex rounded-full bg-paper-2 p-1">
           {['Robinhood Chain', 'From another chain'].map((label, index) => (
-            <button key={label} type="button" disabled={busy} aria-pressed={crossChain === !!index}
+            <button key={label} type="button" disabled={busy || flowBusy || tokenBusy} aria-pressed={crossChain === !!index}
               onClick={() => setCrossChain(!!index)}
               className="min-h-11 flex-1 rounded-full px-1 text-[13px] font-medium text-muted aria-pressed:bg-card aria-pressed:text-ink aria-pressed:shadow-sm">
               {label}
@@ -535,9 +553,17 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
       {canFund && crossChain ? (
         <FlowBoundary key={recipient}>
           <Suspense fallback={<p role="status">Loading Spice Flow…</p>}>
-            <FromAnotherChain recipient={recipient}
+            <FromAnotherChain recipient={recipient} onBusy={setFlowBusy}
               eligible={async () => (await betaStatus(account)).status === 'unlocked' && depositAddressFor(account) === wallet.depositAddress}
-              credit={(payment) => verifyPrivateCredit(account, payment)} onDone={onDone} />
+              credit={(payment) => verifyEthCredit(account, payment)}
+              move={async (payment) => {
+                setBusy(true)
+                try {
+                  const { hash, amount } = await moveEthDelivery(account, payment)
+                  logActivity(account, { kind: 'add', amount: eth(amount), hash, at: Date.now() })
+                } finally { setBusy(false) }
+              }}
+              onDone={onDone} />
           </Suspense>
         </FlowBoundary>
       ) : <>
@@ -585,10 +611,18 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
       </div>
       {error && <p className="mt-3 text-[13.5px] text-danger">{error}</p>}
       </>}
-      <TokenArrivals key={wallet.depositAddress} account={account} wallet={wallet} />
+      {checked?.kind === 'flow' && <p className="mt-3 text-sm" role="status">Open From another chain with your original email to finish the ETH deposit. Do not send again.</p>}
+      {checked?.kind === 'unknown' && <Button className="mt-3" variant="soft" onClick={() => setRetry(n => n + 1)}>Recheck deposit</Button>}
+      {checked?.kind === 'older' && !error && <>
+        <p className="mt-3 text-sm">For a cross-chain deposit, open From another chain to finish it. Only move this ETH here if you sent it directly on Robinhood Chain.</p>
+        {amount ? <Button className="mt-3" disabled={busy} onClick={move}>Move direct ETH into Furtive</Button> :
+          <Button className="mt-3" variant="soft" onClick={() => setRetry(n => n + 1)}>Recheck available space and fees</Button>}
+      </>}
+      {checked?.kind === 'direct' && !busy && (!amount || !!error) &&
+        <TokenArrivals key={wallet.depositAddress} account={account} wallet={wallet} onBusy={setTokenBusy} />}
 
       {!(canFund && crossChain) && error && amount ? (
-        <Button className="mt-5" disabled={busy} onClick={move}>
+        <Button className="mt-5" disabled={busy || tokenBusy} onClick={move}>
           {busy ? <Spinner /> : 'Try again'}
         </Button>
       ) : null}
@@ -600,7 +634,7 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
  * Any token at the deposit address, found and moved in one at a time with no taps.
  * A token that cannot be held safely stays where it is, with the reason shown.
  */
-function TokenArrivals({ account, wallet }: { account: Account; wallet: Wallet }) {
+function TokenArrivals({ account, wallet, onBusy }: { account: Account; wallet: Wallet; onBusy: (busy: boolean) => void }) {
   const [tokens, setTokens] = useState<Arrived[]>([])
   const [state, setState] = useState<Record<string, 'moving' | 'done' | string>>({})
   const [paste, setPaste] = useState('')
@@ -617,6 +651,7 @@ function TokenArrivals({ account, wallet }: { account: Account; wallet: Wallet }
     const next = tokens.find((t) => !state[t.address])
     if (!next || busy.current) return
     busy.current = true
+    onBusy(true)
     const usdg = IS_MAINNET && next.address === USDG
     setState((s) => ({ ...s, [next.address]: 'moving' }))
     addTokenFunds(account, next.address, next.amount)
@@ -634,8 +669,8 @@ function TokenArrivals({ account, wallet }: { account: Account; wallet: Wallet }
         const reason = e instanceof USDGMoveError ? e.message : 'Private credit unconfirmed. Only move the remaining USDG. Do not send again.'
         setState((s) => ({ ...s, [next.address]: usdg ? reason : friendly(e) }))
       })
-      .finally(() => (busy.current = false))
-  }, [tokens, state, account])
+      .finally(() => { busy.current = false; onBusy(false) })
+  }, [tokens, state, account, onBusy])
 
   const addPasted = () => {
     const a = paste.trim()

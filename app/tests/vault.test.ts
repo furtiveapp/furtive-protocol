@@ -2,7 +2,7 @@ import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
-import { encodeAbiParameters, encodeEventTopics, parseAbi, parseAbiParameters, toHex, type Address, type Hex } from 'viem'
+import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, parseAbi, parseAbiParameters, toHex, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 
 // Use Furtive's real note SDK and Vite aliases, with a disposable account and
@@ -20,7 +20,8 @@ const vite = await createServer({
 })
 after(() => vite.close())
 const { client, depositAddressFor, readFundingCapacity, assertFundingCapacity, verifyPrivateCredit, addTokenFunds } = await vite.ssrLoadModule('/src/lib/furtive.ts')
-const { USDG, VAULT } = await vite.ssrLoadModule('/src/lib/config.ts')
+const { readEthCapacity, assertEthCapacity, moveEthDelivery, verifyEthCredit } = await vite.ssrLoadModule('/src/lib/furtive.ts')
+const { USDG, VAULT, ETH, GAS_RESERVE } = await vite.ssrLoadModule('/src/lib/config.ts')
 const { accountFromPhrase, newPhrase, sealNote } = await vite.ssrLoadModule('@sdk/wallet.mjs')
 const { createNote } = await vite.ssrLoadModule('@sdk/core.mjs')
 const account = await accountFromPhrase(newPhrase())
@@ -214,4 +215,150 @@ test('no credit for a foreign note, reverted deposit, wrong emitter or transfer 
   assert.equal(await verifyPrivateCredit(account, delivery), 0n)
   paid.receipt.logs.pop()
   assert.equal(await verifyPrivateCredit(account, delivery), 0n)
+})
+
+const reserve = 21_000_000_000_000n
+const ethAmount = 125_000_000_000_000n
+const paid = { hash: toHex(801, { size: 32 }), recipient: address, amount: ethAmount + reserve, reserve, nonce: 2 }
+const blockHash = toHex(blockNumber, { size: 32 })
+const payment = { transactionHash: paid.hash, blockNumber, blockHash, transactionIndex: 1, status: 'success' }
+function native({ price = 20_116_000n, balance = paid.amount, confirmed = 2, queued = confirmed, held = 0n, escrowed = 0n } = {}) {
+  const reads = { depositLimits: [50_000_000_000_000_000n, 1_000_000_000_000_000_000n], held, escrowed }
+  Object.assign(client, {
+    getChainId: async () => 4663,
+    getBlockNumber: async (opts: unknown) => (assert.deepEqual(opts, { cacheTime: 0 }), blockNumber),
+    getBlock: async (opts: unknown) => (assert.deepEqual(opts, { blockNumber }), { hash: blockHash }),
+    getBalance: async (opts: unknown) => (assert.deepEqual(opts, { address, blockNumber }), balance),
+    getCode: async (opts: unknown) => (assert.deepEqual(opts, { address, blockNumber }), undefined),
+    getGasPrice: async () => price,
+    getTransactionCount: async (opts: { blockTag?: string }) => {
+      assert.deepEqual(opts, opts.blockTag ? { address, blockTag: 'pending' } : { address, blockNumber })
+      return opts.blockTag ? queued : confirmed
+    },
+    getTransactionReceipt: async (opts: unknown) => (assert.deepEqual(opts, { hash: paid.hash }), payment),
+    readContract: async (r: { address: Address; functionName: keyof typeof reads; blockNumber: bigint; args: Address[] }) => {
+      assert.equal(r.blockNumber, blockNumber)
+      assert.equal(r.address, VAULT)
+      assert.deepEqual(r.args, [ETH])
+      assert.ok(Object.hasOwn(reads, r.functionName))
+      return reads[r.functionName]
+    },
+    getLogs: async () => [],
+    simulateContract: async () => { throw new Error('unexpected simulation') },
+  })
+}
+
+test('ETH capacity uses pinned ETH limits and reserves gas from the delivery alone', async () => {
+  native({ balance: paid.amount * 3n })
+  const capacity = await readEthCapacity(address)
+  assert.equal(capacity.reserve, reserve)
+  assert.equal(capacity.pending, paid.amount * 3n)
+  assert.equal(capacity.nonce, paid.nonce)
+  await assertEthCapacity(address, paid.amount, reserve, 2)
+  await assert.rejects(assertEthCapacity(address, reserve), /reserve/)
+  await assert.rejects(assertEthCapacity(address, capacity.per + reserve + 1n), /up to 0.05 ETH/)
+  native({ price: 1n, held: capacity.total - ethAmount - 1n, escrowed: 1n })
+  assert.equal((await readEthCapacity(address)).reserve, GAS_RESERVE)
+  await assertEthCapacity(address, paid.amount, reserve)
+  await assert.rejects(assertEthCapacity(address, paid.amount + 1n, reserve), /up to/)
+  native({ held: capacity.total - ethAmount, escrowed: 1n })
+  await assert.rejects(moveEthDelivery(account, paid), /up to/)
+  for (const price of [0n, -1n, 2n ** 128n]) {
+    native({ price })
+    await assert.rejects(readEthCapacity(address), /fee/)
+  }
+  native()
+  client.getCode = async () => '0xef0100' + VAULT.slice(2)
+  await assert.rejects(readEthCapacity(address), /has code/)
+  await assert.rejects(readEthCapacity(VAULT), /address/)
+  client.getChainId = async () => 46630
+  await assert.rejects(readEthCapacity(address), /mainnet/)
+})
+
+test('only the exact reviewed ETH fits the move, with the signed nonce and capped gas', async () => {
+  native({ balance: paid.amount + 34_002_343_922_000n })
+  client.simulateContract = async (r: { account: Address; address: Address; args: [Address, bigint]; dataSuffix: Hex; nonce: number; value: bigint; gas: bigint; gasPrice: bigint }) => {
+    assert.equal(r.address, VAULT)
+    assert.equal(r.account, address)
+    assert.deepEqual(r.args.slice(0, 2), [ETH, ethAmount])
+    assert.equal(r.nonce, paid.nonce)
+    assert.equal(r.value, ethAmount)
+    assert.equal(r.dataSuffix, paid.hash)
+    assert.equal(r.gas * r.gasPrice, reserve)
+    return { result: [0n, 0n] } // the simulation cannot match, never invoke a signer
+  }
+  await assert.rejects(moveEthDelivery(account, paid), /Could not verify the ETH deposit/)
+  for (const overrides of [{ recipient: VAULT }, { nonce: undefined }, { reserve: 0n }, { amount: reserve }, { recipient: undefined }])
+    await assert.rejects(moveEthDelivery(account, { ...paid, ...overrides }), /Cannot verify/)
+  native({ balance: paid.amount - 1n })
+  await assert.rejects(moveEthDelivery(account, paid), /Do not send again/)
+  native({ price: 21_000_001n })
+  await assert.rejects(moveEthDelivery(account, paid), /increased/)
+  native({ queued: 3 })
+  await assert.rejects(moveEthDelivery(account, paid), /in progress/)
+  // A previous broadcast succeeded but the response and logs are missing.
+  // Even with a later top-up the old payment cannot sign for a fresh nonce.
+  native({ confirmed: 3, balance: 2n * paid.amount })
+  await assert.rejects(moveEthDelivery(account, paid), /already|has been used/)
+})
+
+async function nativeHistory(owner = account, value = ethAmount) {
+  native({ confirmed: 3 })
+  const note = await createNote({ pk: owner.pk, asset: ETH, amount: value })
+  const encryptedNote = await sealNote(owner.viewKey, note)
+  const hash = toHex(802, { size: 32 })
+  const position = { blockNumber, blockHash, transactionIndex: 2 }
+  const log = {
+    ...position, address: VAULT, logIndex: 9, transactionHash: hash,
+    args: { asset: ETH, amount: value, commitment: note.commitment, leafIndex: 99n, encryptedNote },
+    topics: encodeEventTopics({ abi: events, eventName: 'Deposited', args: { asset: ETH } }),
+    data: encodeAbiParameters(parseAbiParameters('uint256, uint256, uint256, bytes'), [value, note.commitment, 99n, encryptedNote]),
+  }
+  const data = encodeFunctionData({
+    abi: parseAbi(['function deposit(address,uint256,uint256,bytes) payable']),
+    functionName: 'deposit', args: [ETH, value, note.npk, encryptedNote],
+  })
+  const tx = { ...position, from: address, to: VAULT, hash, input: data + paid.hash.slice(2), nonce: paid.nonce, value }
+  const receipt = { ...position, from: address, to: VAULT, transactionHash: hash, status: 'success', logs: [log] }
+  client.getTransactionReceipt = async (req: { hash: Hex }) => req.hash === paid.hash ? payment : receipt
+  client.getTransaction = async (req: { hash: Hex }) => (assert.equal(req.hash, hash), tx)
+  client.getLogs = async (req: { address: Address; args: { asset: Address } }) => {
+    assert.equal(req.address, VAULT)
+    assert.deepEqual(req.args, { asset: ETH })
+    return [log]
+  }
+  return { log, tx, receipt }
+}
+
+test('ETH credit requires this exact payment, vault transaction, and an account-owned note', async () => {
+  native()
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  await nativeHistory(await accountFromPhrase(newPhrase()))
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  await nativeHistory(account, ethAmount - 1n)
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  const { log, tx, receipt } = await nativeHistory()
+  assert.equal(await verifyEthCredit(account, paid), ethAmount)
+  assert.equal(await verifyEthCredit(account, { ...paid, nonce: 1 }), 0n)
+  assert.equal(await verifyEthCredit(account, { ...paid, reserve: reserve + 1n }), 0n)
+  const original = tx.input
+  tx.input = original.slice(0, -64) + toHex(803, { size: 32 }).slice(2)
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  tx.input = original.slice(0, -64)
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  tx.input = original
+  tx.value -= 1n
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  tx.value += 1n
+  receipt.status = 'reverted'
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  receipt.status = 'success'
+  receipt.logs = []
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  receipt.logs = [log]
+  log.transactionIndex = 0
+  assert.equal(await verifyEthCredit(account, paid), 0n)
+  log.transactionIndex = 2
+  tx.blockHash = toHex(80, { size: 32 })
+  assert.equal(await verifyEthCredit(account, paid), 0n)
 })

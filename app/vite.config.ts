@@ -1,6 +1,6 @@
 import { getChainMeta } from '@spicenet-io/spiceflow-core'
 import { rpcOverrides } from './src/flow/rpc'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
@@ -10,9 +10,15 @@ import { cloudflare } from "@cloudflare/vite-plugin";
 
 const nodeLibs = () => nodePolyfills({ include: ['buffer', 'process', 'util', 'stream', 'events', 'os', 'path', 'fs', 'constants'], globals: { Buffer: true, process: true } })
 
-export default defineConfig({
+function flowWorker(mode: string) {
+  const env = loadEnv(mode, process.cwd(), 'VITE_FLOW_')
+  if (env.VITE_FLOW_PREVIEW === '1' || env.VITE_FLOW_PRIVY_APP_ID?.trim().length === 25)
+    return { main: './src/flow/markets.worker.ts' }
+}
+
+export default defineConfig(({ mode }) => ({
   // Node shims only where snarkjs runs (the proof worker); the main screen needs none.
-  plugins: [react(), tailwindcss(), cloudflare(), {
+  plugins: [react(), tailwindcss(), cloudflare({ config: flowWorker(mode) }), {
     // The adjacent Furtive SDK uses the app's hashes. Wallet dependencies need
     // their own versions, so do not globally deduplicate this package.
     name: 'furtive-sdk-hashes',
@@ -45,4 +51,4 @@ export default defineConfig({
   server: { fs: { allow: ['..'] } },
   build: { target: 'es2022' },
   optimizeDeps: { esbuildOptions: { target: 'es2022' } },
-})
+}))

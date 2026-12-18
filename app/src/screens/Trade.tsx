@@ -33,6 +33,8 @@ export function TradeSheet({
   const [side, setSide] = useState<'buy' | 'sell'>(start?.side ?? 'buy')
   // No ETH yet: add it right here, then come straight back to this trade.
   const [adding, setAdding] = useState(false)
+  // An interrupted chat order needs a fresh Buy tap at the amount on screen.
+  const [resumeAmount, setResumeAmount] = useState<string>()
   return (
     <AnimatePresence mode="wait" initial={false}>
       {adding ? (
@@ -41,7 +43,8 @@ export function TradeSheet({
         </motion.div>
       ) : token ? (
         <motion.div key="trade" initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 24 }} transition={spring}>
-          <Ticket account={account} wallet={wallet} token={token} side={side} setSide={setSide} initialAmount={start?.amount} auto={start?.auto} expect={start?.expect} onBack={start ? undefined : () => setToken(null)} onLock={onLock} onDone={onDone} onAddFunds={() => (tap('light'), setAdding(true))} onOrder={onOrder} />
+          <Ticket account={account} wallet={wallet} token={token} side={side} setSide={setSide} initialAmount={resumeAmount ?? start?.amount} auto={start?.auto} resumed={resumeAmount !== undefined} expect={start?.expect}
+            onBack={start ? undefined : () => { setResumeAmount(undefined); setToken(null) }} onLock={onLock} onDone={onDone} onAddFunds={amount => { tap('light'); setResumeAmount(amount); setAdding(true) }} onOrder={onOrder} />
         </motion.div>
       ) : (
         <motion.div key="pick" initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24 }} transition={spring}>
@@ -186,14 +189,16 @@ function Ticket({
   onDone,
   onAddFunds,
   auto,
+  resumed,
   expect,
   onOrder,
 }: {
   account: Account
   wallet: Wallet
-  onAddFunds: () => void
+  onAddFunds: (amount: string) => void
   onOrder?: (t: Token) => void
   auto?: boolean
+  resumed: boolean
   expect?: string
   token: Token
   side: 'buy' | 'sell'
@@ -262,11 +267,11 @@ function Ticket({
 
   // One-tap: confirmed in the chat already, so trade as soon as everything checks out,
   // but only if the token looks normal and the price has not moved against you.
-  const autoRan = useRef(false)
+  const autoRan = useRef(resumed)
   const [autoDone, setAutoDone] = useState(false)
   useEffect(() => {
     // a one-tap trade only goes on a check made in the last minute
-    if (!auto || !oneTap() || autoRan.current || !ready || check?.verdict !== 'normal' || Date.now() - check.at > 60_000 || typeof out !== 'bigint' || (impact !== null && impact >= WARN_IMPACT)) return
+    if (!auto || text !== initialAmount || !oneTap() || autoRan.current || !ready || check?.verdict !== 'normal' || Date.now() - check.at > 60_000 || typeof out !== 'bigint' || (impact !== null && impact >= WARN_IMPACT)) return
     if (expect) {
       const want = parseUnitsSafe(expect, outDecimals)
       if (want && out < (want * 98n) / 100n) return
@@ -465,7 +470,7 @@ function Ticket({
       {error && <p className="mt-3 text-[13.5px] text-danger">{error}</p>}
 
       {side === 'buy' && tooMuch ? (
-        <Button className="mt-5" onClick={onAddFunds}>
+        <Button className="mt-5" onClick={() => onAddFunds(text)}>
           {have === 0n ? 'Add ETH to buy' : 'Add more ETH'}
         </Button>
       ) : (

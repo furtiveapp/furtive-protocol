@@ -1,41 +1,43 @@
-# Cross-chain deposits in Add funds
+# Funding a Furtive buy with ETH
 
-Review base is `furtiveapp/furtive-protocol` main at `20d5dfbab58ef59df2b3ce5b7f4cf1f692901b4d`. Check the diff against the revision intended for deployment. The live app's deposit screen and vault matched this base when checked, but the exact deployed commit was unavailable.
+On Robinhood Chain mainnet (4663), an unlocked beta account can choose **Add funds → From another chain**. A Telegram Buy ticket with insufficient ETH opens the same screen through **Add ETH to buy**. After funding, the ticket keeps the edited amount and waits for a fresh Buy tap. Funding alone never submits that trade.
 
-## Local review
+## Setup
 
-Apply the patch from the repository root with a clean working tree. Keep the existing sibling `sdk/src` directory. The following checks used Node 22 and npm 10.
+Use the PR branch with the existing sibling `sdk/src` directory. The review used Node 22 and npm 10. From the repository root, run the following checks.
 
 ```sh
-git apply --check Furtive-Spice-Flow.patch
-git apply Furtive-Spice-Flow.patch
 cd app
 npm ci --ignore-scripts
 npm run test:flow
 npm run build
 ```
 
-The app defaults to testnet. Leave both Flow settings unset to keep the original Add funds screen. To review the new choice, retain Furtive's existing `VITE_RELAYER_URL` for beta eligibility, `VITE_RELAYER_MAINNET_URL` for mainnet and optional `VITE_MAINNET_RPC`. Use `VITE_MAINNET_OPEN=1` and an unlocked beta account on Robinhood Chain mainnet (4663).
+Keep Furtive’s existing relayer settings, mainnet RPC and proof assets. Set `VITE_MAINNET_OPEN=1` for mainnet. Leaving both Flow settings unset keeps the original funding choice and assets-only build.
 
-- For unsigned review, set `VITE_FLOW_PREVIEW=1`. This overrides the wallet setting, supplies example source positions and requests live estimates. The preview has no submission button.
-- Spicenet manages Privy for the separate Flow funding wallet. Furtive keeps its existing 12-word account, deposit address and private notes. Furtive only needs to supply a mainnet beta invite for Spicenet's live test.
-- For the Spicenet test build, leave `VITE_FLOW_PREVIEW` unset and set `VITE_FLOW_PRIVY_APP_ID` to the public Spicenet test app ID `cmltzt02300i20cl8zqgzgho8`. Use the registered origin `http://localhost:5173` and a dedicated test email. Keep these settings in the test environment. Never include secrets in Vite variables.
-- Before production, Spicenet will confirm the production app ID and register the agreed origin. Furtive enables the feature by setting the public app ID in its build after review. Check email recovery, EIP-7702 authorizations and external wallets on that origin, including mobile and Telegram. Keep the same production app ID for returning users. A different app ID can give the same email a different funding wallet.
-- Rebuild after changing these settings. Check that the target origin can reach the configured Privy services, the public RPCs in `src/flow/rpc.ts`, the Spicenet submission API and the settlement reads in `src/flow/markets.ts`. A missing fee estimate, liquidity check, eligibility response or capacity read blocks funding.
+- For an unsigned preview, set `VITE_FLOW_PREVIEW=1`. This uses example balances and live estimates with no submission button.
+- For the wallet build, leave `VITE_FLOW_PREVIEW` unset and set `VITE_FLOW_PRIVY_APP_ID=cmltzt02300i20cl8zqgzgho8`. This is Spicenet’s fixed public production app ID for both web and Telegram. Spicenet manages Privy and registered the exact origins `https://furtive.app` and `https://app.furtive.app`. A Mini App served from either origin uses that same registration. A different preview host needs its own origin entry in this same app.
+- Keep the ID fixed across upgrades. A returning user signs in with the same email to recover the same Flow funding wallet. Furtive’s account, recovery words, deposit address and private notes stay separate. Never put secrets in Vite variables.
 
-## What to check before enabling
+Rebuild after changing settings. For local wallet review use `http://localhost:5173` with the existing Vite Cloudflare plugin. For a configured build, serve the generated Cloudflare Worker **and** its client assets together. The Wrangler deploy configuration points to both. A static-only copy cannot serve the market check.
 
-1. On testnet and without confirmed beta access, only the existing route should appear. On eligible mainnet accounts, compare the full recipient on both tabs. Flow sends canonical USDG to that account's deposit address. Furtive alone handles the subsequent vault deposit, private notes, recovery words and trades.
-2. Create a separate funding wallet by email, then reconnect with the same email. Check registration, chain authorizations, the funding signature and any external transfer against the review. The public React SDK uses `useSpiceSupply` with an input-inclusive budget. Eligible positions and fees vary by route. Try Base USDC and a liquid non-USDC route such as Base ETH.
-3. On mobile and desktop, verify the public funding, vault space and escrow notices before confirmation. Check **Net after fees** at full USDG precision. With simulated quotes, 24.988566 and 24.999999 must each remain distinct from 25. No new deposit minimum applies.
-4. Recheck the per-deposit limit and total capacity less held and escrowed USDG. A quote reserves no space. If the pool fills in transit, move only the available amount. The remainder stays at the deposit address. Retry the remaining vault move when space returns.
-5. Interrupt a test after submission and reopen with the original login. Reconcile through the SDK's submission lookup, action history, recovery status and onchain receipts. A stopped payout with confirmed funding requires resolution against the original action ID. Never resubmit funds to fix a missing payout.
-6. Verify the escrow withdrawal, fee transfers and final USDG transfer in the Robinhood receipt. Separately verify each later Furtive vault deposit and the matching note for this account. Delivery alone cannot prove private credit.
+## Production services
 
-## Recovery checks
+The public React SDK uses `https://tx-submission-api.spicenet.io`. The same-origin `GET /api/flow-markets` handler reads the Robinhood USDG mapping and escrow balances from `https://explorer.spicenet.io/_rollup/modules/settlements/`. Explorer does not allow cross-origin browser reads. The handler accepts no parameters, forwards no user headers and returns uncached data. The app checks the mapping, decimals and available liquidity before confirmation. A missing or inconsistent read blocks funding.
 
-- An external wallet needs native gas in addition to its transfer. Check zero gas, refusal of the wallet prompt and a balance drop between review and confirmation. A payment request that was already accepted remains with the original backend action.
-- The app checks the SDK's recent wallet actions and its separate pending-action check. Test an older stopped payout alongside a newer successful payment. A pending or stopped payment should keep its own action ID visible. Historical support investigations beyond the recent list require the original backend record.
-- Simulate the gas sponsor refusing a vault move, then retry when available. Each approval should cover only the amount being moved. Check both the transfer and the account's decrypted deposit note. For overlapping arrivals, the app allocates verified vault deposits to the oldest funds first. It reconstructs the earlier balance from a block-pinned balance and indexed USDG transfers.
+## What to verify
 
-Local tests use synthetic actions, RPC responses and notes. Before release, complete an authorized beta acceptance with the actual wallet configuration and verify both receipts. Furtive controls review, merge and deployment.
+1. On testnet or without confirmed mainnet eligibility, the cross-chain choice stays hidden. On mainnet, compare the full deposit address under both funding choices.
+2. Check email sign-in, reconnection with the same account, registration, EIP-7702 authorizations, the funding signature and any external wallet transfer. The review shows the maximum source spend, fees, swap slippage, native ETH delivery, vault gas reserve and resulting private ETH. An external wallet also needs its own gas.
+3. Confirm the ETH pool’s per-deposit limit and free space after held and escrowed ETH. A quote reserves no space. The ETH delivery must cover the gas reserve. If space shrinks or gas rises beyond the reserve, the ETH stays at the deposit address until the reviewed move can complete.
+4. Check the Robinhood receipt for the original escrow withdrawal, fees, USDG swap and final native ETH payment. USDG is an intermediate settlement asset. The final payment sends the quoted ETH to the Furtive deposit address. Extra swap output stays in the Flow wallet. Public funding links these wallets.
+5. Verify the separate Furtive vault deposit and matching account-owned note for exactly the ETH delivered less the reviewed reserve. The vault call includes the payout hash and uses the original deposit nonce. Unused gas remains at the deposit address. Only verified vault credit counts as private ETH.
+6. Exercise both Telegram entry points on the configured build. Use `?net=mainnet&open=add` and a chat Buy link with `?net=mainnet&trade=<listed-token-address>&side=buy&amount=0.0001&go=1`. With insufficient ETH, edit the amount, fund, then check the returned ticket and fresh Buy confirmation. A local WebApp fixture cannot establish live Telegram sign-in, wallet prompts or chat receipts.
+
+## Interrupted payments
+
+Reopen **From another chain** with the original email. Recovery uses SDK action history, original steps, relayer status and canonical receipts. An interrupted delivery can resume the vault move without resending the source funds. The direct deposit watcher leaves unresolved Flow payments alone. For an older balance it cannot classify, it asks before treating the ETH as a direct deposit.
+
+If the payout stops, contact **Spicenet support** with the original action ID. Do not send again. If the deposit nonce has already been used and the note cannot be verified, check the original vault transaction before taking further action.
+
+Furtive owns the signing regression, merge and deployment. The earlier funded desktop beta test used the previous USDG payout. The native ETH route still needs funded verification through a Telegram launch of this build.

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { assetPositionId, relayerService, useSpiceActionActivity, type Asset } from '@spicenet-io/spiceflow-ui'
 import { formatUnits, isAddress, type Address } from 'viem'
 import { Button, Peeker } from '@/components/ui'
 import { explorerTx } from '@/lib/config'
 import { short } from '@/lib/format'
-import { assertFundingCapacity, readFundingCapacity } from '@/lib/furtive'
+import { assertEthCapacity, readEthCapacity } from '@/lib/furtive'
 import { networks, previewSources, slippage, useFundingQuote, type Review } from './quote'
 import { parseBudget } from './markets'
 import { previousFunding, verifyDelivery } from './recovery'
@@ -14,12 +14,16 @@ import { fundingHistoryKey, type Delivery } from './delivery'
 export type Host = {
   recipient: Address
   eligible: () => Promise<boolean>
+  move: (paid: Delivery) => Promise<void>
   credit: (paid: Delivery) => Promise<bigint>
+  onBusy: (busy: boolean) => void
   onDone: () => void
 }
 export type CustomToken = { address: Address; chainId: number }
 type Props = Host & { executor: Address; preview?: boolean; addToken: (token: CustomToken) => void }
 const usd = (n: bigint) => formatUnits(n, 6) + ' USDG'
+const ether = (n: bigint) => formatUnits(n, 18) + ' ETH'
+const privateAmount = (paid: Delivery) => paid.amount - paid.reserve!
 const label = (id: number) => id === 4663 ? 'Robinhood Chain' : networks.find(n => n.id === id)?.label
 const selectClass = 'block mt-1 h-11 w-full min-w-0 rounded-xl bg-paper-2 px-2 text-[15px] text-ink'
 
@@ -34,34 +38,42 @@ function Costs({ plan, preview }: { plan: Review; preview: boolean }) {
       <dt>Robinhood gas</dt><dd>{usd(plan.gas)}</dd>
       <dt>Spicenet fee</dt><dd>{plan.sourcePlatform > 0n && sourceFee(plan.sourcePlatform) + ' + '}{usd(plan.platform)}</dd>
       {plan.bridge > 0n && <><dt>Bridge fee</dt><dd>{usd(plan.bridge)}</dd></>}
-      {source.address.toLowerCase() !== plan.pivot.address.toLowerCase() && <><dt>Swap slippage limit</dt><dd>{slippage * 100}%</dd></>}
+      <dt>Swapped to ETH</dt><dd>{usd(plan.swapInput)}</dd>
+      <dt>Slippage per swap</dt><dd>{slippage * 100}%</dd>
       {external && plan.externalGas !== undefined && <><dt>Extra wallet gas (est.)</dt><dd>{formatUnits(plan.externalGas, 18)} {plan.nativeSymbol}</dd></>}
-      <dt className="mt-1 text-sm">Net after fees</dt>
-      <dd className="mt-1 whitespace-nowrap text-base font-medium">{usd(net)}</dd>
+      <dt>ETH delivered</dt><dd>{ether(net)}</dd>
+      <dt>Vault gas reserve</dt><dd>{ether(plan.reserve)}</dd>
+      <dt className="col-span-2 mt-1 text-sm">Private balance increase</dt>
+      <dd className="col-span-2 text-base font-medium">{ether(net - plan.reserve)}</dd>
     </dl>
     <p className="mt-3 text-[13px] leading-relaxed text-muted">
       {preview ? 'Example for a new wallet. ' : ''}
       {plan.registration && 'Sign once to register the Flow wallet. '}
       {delegations.length > 0 && <>Authorize the Flow wallet on {delegations.map(label).join(' and ')}. </>}
       Sign one funding request.{external && ' Confirm one transfer to your Flow wallet and pay network gas separately.'}
-      {source.address.toLowerCase() !== plan.pivot.address.toLowerCase() && ' Any extra swap output stays in the Flow wallet.'}
+      {' '}Extra swap output stays in the Flow wallet. Furtive deposits the ETH automatically. Unused gas stays at your deposit address.
     </p>
   </>
 }
 
-export function Funding({ recipient, executor, eligible, credit, onDone, preview = false, addToken }: Props) {
+export function Funding({ recipient, executor, eligible, credit, move, onBusy, onDone, preview = false, addToken }: Props) {
+  const queryClient = useQueryClient()
   const [chain, setChain] = useState(8453)
   const [source, select] = useState<Asset | null>(() => preview ? previewSources.find(a => a.chainId === 8453 && a.symbol === 'USDC') ?? null : null)
   const [amount, setAmount] = useState(preview ? '25' : '')
   const [contract, setContract] = useState('')
   const [paid, setPaid] = useState<Delivery>()
+  const moving = useRef(false)
+  const attempted = useRef<string>()
+  const [vaultError, setVaultError] = useState('')
+  const [depositing, setDepositing] = useState(false)
   const consent = useRef<Review>()
   const rechecked = useRef<string>()
   const mounted = useRef(false)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const capacity = useQuery({
-    queryKey: ['capacity', recipient], queryFn: () => readFundingCapacity(recipient),
-    refetchInterval: q => q.state.data?.pending ? 6000 : 20_000,
+    queryKey: ['eth-capacity', recipient], queryFn: () => readEthCapacity(recipient),
+    refetchInterval: 20_000,
   })
   const history = useSpiceActionActivity(executor, !preview)
   const latest = history.actions[0]
@@ -77,20 +89,41 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
   const privateCredit = useQuery({
     queryKey: ['credit', recipient, delivery?.hash], enabled: !!delivery,
     queryFn: () => credit(delivery!),
-    refetchInterval: q => q.state.data === delivery?.amount ? false : 8000,
+    refetchInterval: q => delivery && q.state.data === privateAmount(delivery) ? false : 8000,
     staleTime: Infinity,
   })
-  const credited = !!delivery && privateCredit.data === delivery.amount
+  const credited = !!delivery && privateCredit.data === privateAmount(delivery)
+
+  // Only the first accepted delivery starts a move automatically. Reopening
+  // the sheet checks the original note. A manual retry cannot resend funding.
+  async function deposit(payment: Delivery) {
+    if (moving.current || !mounted.current) return
+    moving.current = true
+    attempted.current = payment.hash
+    setDepositing(true)
+    setVaultError('')
+    try {
+      if (await credit(payment) === 0n && mounted.current) await move(payment)
+    } catch (err) {
+      const message = err instanceof Error && err.message.length < 140 ? err.message : 'Check your private balance before retrying.'
+      setVaultError(message)
+    } finally {
+      moving.current = false
+      setDepositing(false)
+      void capacity.refetch()
+      if (delivery) void privateCredit.refetch()
+    }
+  }
   const checking = !preview && (!history.updatedAt || !!history.error || (!!latest && !previous.isSuccess))
   const held = checking || (!!previous.data && !previous.data.paid) || (!!delivery && !credited)
   const room = !capacity.error && capacity.data
-  const available = room && !room.pending ? room.available : 0n
+  const available = room ? room.available : 0n
   const { flow, review, error, sources } = useFundingQuote({
-    source, amount, executor, recipient, preview, submitDisabled: held || !available,
+    source, amount, executor, recipient, preview, terms: room || undefined, submitDisabled: held || !available,
     async beforeSubmit(plan) {
       const [allowed, actions] = await Promise.all([
         eligible(), relayerService.getWalletActions(executor, { signal: AbortSignal.timeout(10_000) }),
-        assertFundingCapacity(recipient, plan.net).catch(error => {
+        assertEthCapacity(recipient, plan.net, plan.reserve, plan.nonce).catch(error => {
           void capacity.refetch()
           throw error
         }),
@@ -104,7 +137,10 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
       const result = await verifyDelivery(hash, executor, recipient, consent.current)
       if (!result) throw Error('Could not verify the Furtive deposit address.')
       setPaid(result)
-      if (await credit(result) !== result.amount) throw Error('Waiting for your private balance.')
+      if (attempted.current !== hash) await deposit(result)
+      const verified = await credit(result)
+      if (verified !== privateAmount(result)) throw Error('Waiting for your private balance.')
+      queryClient.setQueryData(['credit', recipient, result.hash], verified)
     },
   })
   const { status } = flow
@@ -119,25 +155,37 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
   const selected = source && options.find(a => assetPositionId(a) === assetPositionId(source))
   const active = status.isExecuting || status.finalizing || status.pending || !!status.submissionStatus ||
     !!status.actionId || !!status.txHash || !!status.finalizationError
+  const locked = depositing || !!status.isExecuting || !!status.finalizing || !!status.pending || !!status.submissionStatus
+  useEffect(() => {
+    onBusy(locked)
+    return () => onBusy(false)
+  }, [onBusy, locked])
   const valid = !!selected && !!parseBudget(amount, selected.decimals)
   const limitError = capacity.error ? 'The vault limit is unavailable.' :
-    room && room.pending ? 'USDG is already at your deposit address. Do not send it again.' :
-    room && !available ? 'The USDG pool is full.' :
-    review && room && review.net > available ? 'Choose a smaller amount.' : null
+    room && !available ? 'The ETH pool is full.' :
+    review && review.net <= review.reserve ? 'Increase the amount to cover the vault gas reserve.' :
+    review && room && review.net - review.reserve > available ? 'Choose a smaller amount.' : null
   const problem = limitError || status.error || status.recoveryError || (valid && error)
   const receipt = delivery && <a href={explorerTx(delivery.hash)} target="_blank" rel="noreferrer" className="underline underline-offset-4">View delivery</a>
   const finalized = credited && !status.finalizationError && !status.finalizing
+  const nonceUsed = delivery && room && room.nonce !== delivery.nonce
   if (delivery && (paid || (!active && !credited))) return (
     <div role="status" className="py-5 text-center text-sm">
       {finalized && <div className="mx-auto w-20"><Peeker mood="happy" /></div>}
-      <h3 className="my-3 text-xl">{usd(delivery.amount)} {finalized ? 'is now private' : 'delivered'}</h3>
+      <h3 className="my-3 text-xl">{ether(finalized ? privateAmount(delivery) : delivery.amount)} {finalized ? 'is now private' : 'delivered'}</h3>
       {receipt}
       {finalized ? <Button className="mt-5" onClick={onDone}>Done</Button> : credited ?
         <><p className="mt-3">Confirming private credit…</p>
           {status.finalizationError && !status.finalizing && <Button variant="soft" onClick={() => flow.retryFinalization()}>Recheck credit</Button>}</> :
-        <p className="mt-3 text-muted">{privateCredit.data ? usd(privateCredit.data) + ' credited to the vault. ' : ''}
-          {privateCredit.error ? 'Could not verify private credit. Checking again.' :
-            'Waiting for Furtive to credit your private balance.'} Do not send again.</p>}
+        <>
+          <p className="mt-3 text-muted">{nonceUsed ? 'The deposit address has been used. Check the original vault transaction with Furtive if private credit is still missing.' :
+            vaultError || (privateCredit.error ? 'Could not verify private credit. Checking again.' :
+            'Waiting for Furtive to credit your private balance.')} Do not send again.</p>
+          {room && !nonceUsed && !depositing && !status.finalizing && !privateCredit.error && privateCredit.data === 0n &&
+            <Button className="mt-4" variant="soft" onClick={() => void deposit(delivery)}>
+              Move {ether(privateAmount(delivery))} into Furtive
+            </Button>}
+        </>}
     </div>
   )
   const stopped = previous.data?.stopped
@@ -146,11 +194,11 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
   const first = original?.intents[0].steps[0]
   if (active || held) return <div role="status" className="my-5 space-y-2 text-[14px]">
     {first && ['completed', 'success'].includes(first.status) && <p>Source funding confirmed.</p>}
-    <p>{stopped ? 'The original payout stopped. Contact Furtive support with this action ID to resolve it. Do not send again.' :
+    <p>{stopped ? 'The original payout stopped. Contact Spicenet support with this action ID. Do not send again.' :
       status.finalizationError || status.statusMsg || (previous.error || history.error ?
         'Could not verify your last payment. Do not send again.' : original ? 'Checking the original delivery…' : 'Checking your funding activity…')}</p>
     {status.error && <p>{status.error}</p>}
-    {(status.actionId || original) && <p className="break-all text-muted">Action {original?.actionId ?? status.actionId}</p>}
+    {(status.actionId || original) && <p className="break-all text-muted">Action ID {original?.actionId ?? status.actionId}</p>}
     {first?.transactionHash && <p className="break-all text-muted">Source transaction {first.transactionHash}</p>}
     {!stopped && (status.submissionStatus || status.pending || previous.data) &&
       <p>Keep the same wallet. Wait for confirmation before sending more.</p>}
@@ -159,7 +207,7 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
 
   return <div className="mt-3 text-[14px]">
     {preview && <p className="mb-3 text-muted">Quote preview · No funds will be sent</p>}
-    {credited && <p className="mb-3">Last deposit · {usd(delivery.amount)} private · {receipt}</p>}
+    {credited && <p className="mb-3">Last deposit · {ether(privateAmount(delivery))} private · {receipt}</p>}
     <div className="grid grid-cols-2 gap-2">
       <label className="text-[13px] text-muted">From
         <select className={selectClass} value={chain} onChange={e => {
@@ -199,14 +247,14 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
         placeholder="0.00" value={amount} onChange={e => setAmount(e.target.value.replace(',', '.'))} />
       <span>{selected?.symbol}</span>
     </label>
-    <p className="mt-3 break-all text-[13px] text-muted">USDG · Robinhood Chain · Your deposit address
+    <p className="mt-3 break-all text-[13px] text-muted">ETH · Robinhood Chain · Your deposit address
       <span className="block font-mono text-xs text-ink">{recipient}</span></p>
-    {room && <p className="mt-1 text-[13px] text-muted">Vault space · {usd(room.room)} · {usd(room.per)} limit per deposit</p>}
-    {review && <Costs plan={review} preview={preview} />}
+    {room && <p className="mt-1 text-[13px] text-muted">Vault space · {ether(room.room)} · {ether(room.per)} limit per deposit</p>}
+    {review && review.net > review.reserve && <Costs plan={review} preview={preview} />}
     {problem ? <p className="mt-3 text-sm text-danger" role="alert">{problem.length > 200 ? 'Quote unavailable. Check your token, amount and wallet.' : problem}</p> :
       amount && source && !valid ? <p role="alert">Check the amount and token balance.</p> :
       valid && !review && <p role="status" className="mt-2 text-muted">Checking route and fees…</p>}
-    <p className="mt-3 text-[13px] text-muted">Funding is public and links your wallets. Only the amount Furtive moves into the vault becomes private. If the pool fills, the rest stays at your deposit address.</p>
+    <p className="mt-3 text-[13px] text-muted">Funding is public and links your wallets. Only the amount Furtive moves into the vault becomes private. If the pool fills, your ETH stays at your deposit address.</p>
     <p className="mt-3 text-[14px] font-medium leading-snug">Spice Flow holds your funds in escrow during the cross-chain transfer.</p>
     {!preview && <Button className="mt-4" disabled={!review || !flow.canExecute || !available || !!limitError || !valid}
       onClick={() => void flow.submit()}>Confirm funding</Button>}

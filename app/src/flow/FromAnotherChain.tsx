@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { getEmbeddedConnectedWallet, PrivyProvider, useActiveWallet, useConnectWallet, useCreateWallet, usePrivy, useWallets } from '@privy-io/react-auth'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { relayerService, SpiceFlowProvider, useSpiceAccount } from '@spicenet-io/spiceflow-ui'
@@ -32,6 +32,11 @@ function Wallet(props: Props) {
   const { embeddedAddress, externalAddress } = useSpiceAccount()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [funding, setFunding] = useState(false)
+  const onBusy = useCallback((value: boolean) => {
+    setFunding(value)
+    props.onBusy(value)
+  }, [props.onBusy])
   const { connectWallet } = useConnectWallet({
     onSuccess: ({ wallet }) => {
       if (!authenticated || !embeddedAddress) return
@@ -54,7 +59,7 @@ function Wallet(props: Props) {
   }
   if (!ready || (authenticated && !loaded)) return <p role="status">Checking your funding wallet…</p>
   if (!authenticated) return <>
-    <p>Use a separate funding wallet to send USDG to Furtive. Sign in with the same email to recover it later.</p>
+    <p>Use a separate funding wallet to send ETH to Furtive. Sign in with the same email to recover it later.</p>
     <p className="mt-2 text-sm text-muted">Your Furtive recovery words stay separate. Never enter them here.</p>
     <Button className="mt-5" onClick={() => login({ loginMethods: ['email'] })}>Sign in with email</Button>
   </>
@@ -78,14 +83,14 @@ function Wallet(props: Props) {
     </> : valid ? <>
       <div className="flex items-center justify-between gap-2 text-sm">
         <span>Flow wallet · {short(embeddedAddress)}</span>
-        <button className="font-medium underline underline-offset-4" disabled={busy} onClick={connectSource}>
+        <button className="font-medium underline underline-offset-4" disabled={busy || funding} onClick={connectSource}>
           {externalAddress ? 'Change wallet' : 'Connect source wallet'}
         </button>
       </div>
-      <Funding key={user.id + embeddedAddress + externalAddress} {...props} executor={embeddedAddress} />
+      <Funding key={user.id + embeddedAddress + externalAddress} {...props} onBusy={onBusy} executor={embeddedAddress} />
     </> : <p role="alert">Sign in with the email for your original funding wallet. Keep the Furtive deposit address separate.</p>}
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-    <button className="mt-3 text-sm text-muted underline" disabled={busy} onClick={() => setup(logout)}>Sign out of Flow</button>
+    <button className="mt-3 text-sm text-muted underline" disabled={busy || funding} onClick={() => setup(logout)}>Sign out of Flow</button>
   </>
 }
 

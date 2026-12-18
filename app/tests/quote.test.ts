@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildSpicenetWithdrawalBatch, type Asset, type UseSpiceSupplyResult } from '@spicenet-io/spiceflow-ui'
-import { getEscrowContractAddress, getTokenBySymbol, SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT } from '@spicenet-io/spiceflow-core'
-import { encodeFunctionData, erc20Abi, type Address } from 'viem'
+import { buildSpicenetWithdrawalBatch, UNIV4_ROBINHOOD_CONFIG, type Asset, type UseSpiceSupplyResult } from '@spicenet-io/spiceflow-ui'
+import { getEscrowContractAddress, getTokenBySymbol, SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT, type Call } from '@spicenet-io/spiceflow-core'
+import { concatHex, encodeAbiParameters, encodeFunctionData, erc20Abi, pad, parseAbi, parseAbiParameters, toHex, zeroAddress, type Address, type Hex } from 'viem'
+import { ethCall } from '../src/flow/delivery'
 import { checkMarket, deliveryCall, parseBudget, readPlan } from '../src/flow/markets'
 
 const executor = '0x0000000000000000000000000000000000006a7f'
@@ -11,12 +12,64 @@ const destination = { chainId: 4663, address: '0x5fc5360D0400a0Fd4f2af552ADD042D
 const pivot = { ...getTokenBySymbol('USDC', 8453)!, chainId: 8453, address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' as Address }
 const source: Asset = {
   ...pivot, owner: executor, location: 'embedded', _source: 'wallet', isNative: false,
-  balance: 25_000_000n, balanceFormatted: 25, balanceUsd: 25,
+  balance: 500_000n, balanceFormatted: 0.5, balanceUsd: 0.5,
 }
-// Public SDK 5.0.6, unsigned 25 Base USDC input-inclusive quote, December 18.
-const gross = 24_998_844n
-const net = 24_958_715n
-const fees = { gasFee: 15_170n, spicenetFee: 24_959n, bridgeFee: 0n }
+// SDK 5.0.6 unsigned Base USDC quote on December 18. Settlement and fees use
+// six decimals. Only the guaranteed native output is available for the deposit.
+const gross = 498_829n
+const sourceGas = 1_171n
+const swapInput = 474_299n
+const fees = { gasFee: 24_055n, spicenetFee: 475n, bridgeFee: 0n }
+const native = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' as Address
+const net = 309_965_687_112_695n
+const terms = { nonce: 2, reserve: 20_000_000_000_000n }
+const { permit2, universalRouter } = UNIV4_ROBINHOOD_CONFIG
+
+function swapCalls(allowance = swapInput, permit = swapInput, spender = universalRouter): Call[] {
+  const token = destination.address
+  const expiry = 1797634629
+  const swap = encodeAbiParameters(parseAbiParameters('((address,address,uint24,int24,address),bool,uint128,uint128,uint256,bytes)'), [
+    [[zeroAddress, token, 500, 10, zeroAddress], false, swapInput, net, 0n, '0x'],
+  ])
+  const settle = encodeAbiParameters(parseAbiParameters('address,uint256'), [token, swapInput])
+  const take = encodeAbiParameters(parseAbiParameters('address,address,uint256'), [zeroAddress, executor, 0n])
+  const input = encodeAbiParameters(parseAbiParameters('bytes,bytes[]'), ['0x060c0e', [swap, settle, take]])
+  return [
+    { to: token, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [permit2, allowance] }) },
+    { to: permit2, value: 0n, data: encodeFunctionData({
+      abi: parseAbi(['function approve(address,address,uint160,uint48)']), functionName: 'approve', args: [token, spender, permit, expiry],
+    }) },
+    { to: universalRouter, value: 0n, data: encodeFunctionData({
+      abi: parseAbi(['function execute(bytes,bytes[],uint256) payable']), functionName: 'execute', args: ['0x10', [input], BigInt(expiry)],
+    }) },
+  ]
+}
+
+const weth = '0x0bd7d308f8e1639fab988df18a8011f41eacad73'
+function wrappedCalls(venue: 'v3' | 'sushi' | 'metric'): Call[] {
+  const token = destination.address
+  const to = {
+    v3: '0xcaf681a66d020601342297493863e78c959e5cb2',
+    sushi: '0x1e406484F1F204b23cE84B9901C0171a738fd406',
+    metric: '0x02201E6f13c41506c7Bb635d7543F98826229aB7',
+  } as const
+  const deadline = 1797634323n
+  const data = venue === 'metric'
+    ? concatHex(['0x87c0cdaa', encodeAbiParameters(parseAbiParameters('(address[],address[],bytes[],uint256,uint128,uint128,address,uint256)'), [
+      [[token, weth], ['0x4FE1F689ef0bC081Cff239447EF644415B1EA45A'], ['0x'], 0n, swapInput, net, executor, deadline],
+    ])])
+    : concatHex([
+      venue === 'v3' ? '0x04e45aaf' : '0x414bf389',
+      encodeAbiParameters(parseAbiParameters('address,address,uint24,address'), [token, weth, 100, executor]),
+      venue === 'v3' ? '0x' : toHex(deadline, { size: 32 }),
+      encodeAbiParameters(parseAbiParameters('uint256,uint256,uint160'), [swapInput, net, 0n]),
+    ])
+  return [
+    { to: token, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [to[venue], swapInput] }) },
+    { to: to[venue], value: 0n, data },
+    { to: weth, value: 0n, data: concatHex(['0x2e1a7d4d', toHex(net, { size: 32 })]) },
+  ]
+}
 
 test('rejects input precision loss or non-decimal budgets before estimating', () => {
   assert.equal(parseBudget('25.000000', 6), 25_000_000n)
@@ -41,9 +94,9 @@ test('requires both route mappings and gross USDG liquidity, including a one-uni
   assert.throws(() => check(balance, { ...pivot, chainId: 42161 }), /unavailable/)
 })
 
-function fixture() {
+function fixture(swap = swapCalls()) {
   const token = destination.address
-  const call = deliveryCall(token, recipient, net)
+  const call = ethCall(recipient, net, terms)
   const withdrawal = buildSpicenetWithdrawalBatch({
     userAddress: executor, destinationChainId: 4663, deliveryToken: token,
     deliveryAmount: gross, deliveryRecipient: executor, requestTimestampMs: 1797623212012,
@@ -51,24 +104,29 @@ function fixture() {
   return {
     operationKey: '0x1234',
     fees: {
-      source: { ...pivot, gasFee: 1156n, spicenetFee: 0n }, destinationAmount: net, sourceSpendCap: source.balance,
-      preview: { gasQuoteSource: 'estimated', netAmount: net, gasFee: fees.gasFee + 1156n },
+      source: { ...pivot, gasFee: sourceGas, spicenetFee: 0n }, destinationAmount: net, sourceSpendCap: source.balance,
+      preview: { tokenAddress: token, gasQuoteSource: 'estimated', netAmount: swapInput, gasFee: fees.gasFee + sourceGas },
     },
     feeQuote: {
       sourceSpendCap: source.balance,
+      swapInputAmount: swapInput, destinationAmount: net,
+      destinationSwap: { venue: 'Uniswap v4', amountOut: 313_096_653_649_187n, amountOutMinimum: net, calls: swap },
+      actionOutputCredits: [{ chainId: 4663, token: native, amount: net }],
       actionDefinition: {
         amount: net, calls: [call], context: {
-          beneficiary: recipient, executorAddress: executor, destinationToken: token,
+          beneficiary: recipient, executorAddress: executor, outputRecipient: executor,
+          feeToken: token, destinationToken: native, netAmount: net,
           grossAmount: gross, chainId: 4663, feeBreakdown: { ...fees },
         },
       },
       batches: [
         { chainId: source.chainId, calls: [
           deliveryCall(source.address, getEscrowContractAddress(source.chainId), gross),
-          deliveryCall(source.address, SPICE_GAS_FEE_RECIPIENT, 1156n),
+          deliveryCall(source.address, SPICE_GAS_FEE_RECIPIENT, sourceGas),
         ] }, withdrawal,
         { chainId: 4663, calls: [
           deliveryCall(token, SPICE_PLATFORM_FEE_RECIPIENT, fees.spicenetFee),
+          ...structuredClone(swap),
           deliveryCall(token, SPICE_GAS_FEE_RECIPIENT, fees.gasFee), call,
         ], tokenTransfers: [{ token, from: 'escrow', to: executor, amount: gross }] },
       ],
@@ -76,21 +134,25 @@ function fixture() {
   }
 }
 
-test('review binds SDK withdrawal, executor, source budget, fee split and delivery to the current account', () => {
-  function read(f = fixture(), owner: Address = recipient, cap = source.balance) {
-    return readPlan(f as unknown as UseSpiceSupplyResult, source, cap, owner, executor, destination.address)
-  }
+function read(f = fixture(), owner: Address = recipient, cap = source.balance, reviewed = terms) {
+  return readPlan(f as unknown as UseSpiceSupplyResult, source, cap, owner, executor, destination.address, reviewed)
+}
+
+test('review binds SDK withdrawal, executor, source budget, fee split and ETH delivery to the current account', () => {
   const plan = read()
   assert.match(plan.withdrawalKey, /^0x77[0-9a-f]{62}$/)
-  assert.equal(plan.net + plan.gas + plan.platform + plan.bridge + plan.sourceGas, source.balance)
+  assert.equal(plan.swapInput + plan.gas + plan.platform + plan.bridge + plan.sourceGas, source.balance)
   assert.equal(plan.gross, gross)
+  assert.equal(plan.net, net)
+  assert.equal(plan.nonce, terms.nonce)
+  assert.equal(plan.net - plan.reserve, 289_965_687_112_695n)
   assert.throws(() => read(fixture(), executor))
   assert.throws(() => read(fixture(), recipient, source.balance - 1n))
   const changed = fixture()
   changed.feeQuote.actionDefinition.context.feeBreakdown.gasFee++
   assert.throws(() => read(changed))
   const payout = fixture()
-  payout.feeQuote.batches[2].calls[2] = deliveryCall(destination.address, executor, net)
+  payout.feeQuote.batches[2].calls.splice(-1, 1, ethCall(executor, net, terms))
   assert.throws(() => read(payout))
   const request = fixture()
   request.feeQuote.batches[1] = buildSpicenetWithdrawalBatch({
@@ -100,17 +162,102 @@ test('review binds SDK withdrawal, executor, source budget, fee split and delive
   assert.throws(() => read(request))
 })
 
+test('a native payment must bind the reviewed nonce, reserve and exact amount after the swap', () => {
+  const call = ethCall(recipient, net, terms)
+  assert.equal(call.data, '0x4652540100000000000000020000000000000000000012309ce54000')
+  assert.throws(() => read(fixture(), recipient, source.balance, { ...terms, nonce: terms.nonce + 1 }))
+  assert.throws(() => read(fixture(), recipient, source.balance, { ...terms, reserve: terms.reserve + 1n }))
+  for (const replacement of [
+    ethCall(recipient, net - 1n, terms), ethCall(recipient, net + 1n, terms),
+    { ...call, data: '0x' as const }, deliveryCall(destination.address, recipient, swapInput),
+  ]) {
+    const f = fixture()
+    f.feeQuote.batches[2].calls.splice(-1, 1, replacement)
+    assert.throws(() => read(f))
+  }
+})
+
+test('the SDK must guarantee the exact ETH credit, output owner and USDG swap input', () => {
+  const mutations: ((q: ReturnType<typeof fixture>['feeQuote']) => void)[] = [
+    q => { q.actionDefinition.context.outputRecipient = recipient },
+    q => { q.actionDefinition.context.beneficiary = executor },
+    q => { q.actionDefinition.context.executorAddress = recipient },
+    q => { q.actionDefinition.context.destinationToken = destination.address },
+    q => { q.actionDefinition.context.feeToken = native },
+    q => { q.actionDefinition.context.netAmount-- },
+    q => { q.swapInputAmount++ },
+    q => { q.destinationSwap.amountOutMinimum-- },
+    q => { q.destinationSwap.amountOut = net - 1n },
+    q => { q.actionOutputCredits[0].amount++ },
+    q => { q.actionOutputCredits[0].amount-- },
+    q => { q.actionOutputCredits[0].chainId = 8453 },
+    q => { q.actionOutputCredits[0].token = destination.address },
+    q => { q.actionOutputCredits.push(q.actionOutputCredits[0]) },
+    q => { q.actionOutputCredits.pop() },
+  ]
+  for (const mutate of mutations) {
+    const f = fixture()
+    mutate(f.feeQuote)
+    assert.throws(() => read(f), String(mutate))
+  }
+})
+
+test('the accepted swap must match the batch and bound both USDG approvals to the swap input', () => {
+  for (const calls of [
+    swapCalls(swapInput + 1n), swapCalls(swapInput - 1n),
+    swapCalls(swapInput, swapInput + 1n), swapCalls(swapInput, swapInput - 1n),
+    swapCalls(swapInput, swapInput, recipient),
+  ]) assert.throws(() => read(fixture(calls)))
+  const changed = fixture()
+  changed.feeQuote.batches[2].calls[3].data = '0x3593564c'
+  assert.throws(() => read(changed))
+  const redirected = swapCalls()
+  redirected[2].to = recipient
+  assert.throws(() => read(fixture(redirected)))
+  const spendsEth = swapCalls()
+  spendsEth[2].value = 1n
+  assert.throws(() => read(fixture(spendsEth)))
+})
+
+test('matching quote and payout calldata must independently enforce the executor, exact input and guaranteed ETH', () => {
+  const word = (v: bigint | Address) => pad(typeof v === 'bigint' ? toHex(v) : v).slice(2).toLowerCase()
+  for (const venue of ['v4', 'v3', 'sushi', 'metric'] as const) {
+    const calls = venue === 'v4' ? swapCalls() : wrappedCalls(venue)
+    const router = venue === 'v4' ? 2 : 1
+    assert.equal(read(fixture(calls)).net, net)
+    function reject(index: number, before: bigint | Address, after: bigint | Address) {
+      const changed = structuredClone(calls)
+      const call = changed[index]
+      call.data = call.data.replace(word(before), word(after)) as Hex
+      assert.notEqual(call.data, calls[index].data)
+      assert.throws(() => read(fixture(changed)), venue)
+    }
+    reject(router, swapInput, swapInput + 1n)
+    reject(router, net, net - 1n)
+    reject(router, executor, recipient)
+    reject(router, destination.address, recipient)
+    if (venue === 'v4') {
+      calls[2].data = calls[2].data.replace('060c0e00', '060c0f00') as Hex
+    } else {
+      reject(router, weth, destination.address)
+      reject(2, net, net - 1n)
+      calls[2].to = recipient
+    }
+    assert.throws(() => read(fixture(calls)))
+  }
+})
+
 test('the displayed net cannot mask a diverted fee, altered escrow debit or an extra transfer', () => {
   for (const mutate of [
     (q: ReturnType<typeof fixture>['feeQuote']) => { q.sourceSpendCap++ },
     (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[0].calls[0] = deliveryCall(source.address, executor, gross) },
-    (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[0].calls[1] = deliveryCall(source.address, SPICE_GAS_FEE_RECIPIENT, 1157n) },
+    (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[0].calls[1] = deliveryCall(source.address, SPICE_GAS_FEE_RECIPIENT, sourceGas + 1n) },
     (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[2].calls[0] = deliveryCall(destination.address, executor, fees.spicenetFee) },
     (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[2].calls.unshift(deliveryCall(destination.address, executor, 1n)) },
   ]) {
     const f = fixture()
     mutate(f.feeQuote)
-    assert.throws(() => readPlan(f as unknown as UseSpiceSupplyResult, source, source.balance, recipient, executor, destination.address))
+    assert.throws(() => read(f))
   }
 })
 
@@ -133,7 +280,7 @@ test('a source swap cannot increase the native budget or approval, or underfund 
     const flow = { ...f, quote: { sourceSwap: swap }, feeQuote: {
       ...f.feeQuote, batches: [{ ...deposit, calls: [...calls, ...deposit.calls] }, ...rest],
     } }
-    return readPlan(flow as unknown as UseSpiceSupplyResult, eth, cap, recipient, executor, destination.address)
+    return readPlan(flow as unknown as UseSpiceSupplyResult, eth, cap, recipient, executor, destination.address, terms)
   }
   assert.equal(read().net, net)
   assert.throws(() => read(cap + 1n))
