@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useRef, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useCallback, useRef, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { furtiveStats, type FurtiveStats } from '@/lib/furtive-token'
 import { AnimatePresence, motion } from 'motion/react'
 import qrcode from 'qrcode-generator'
@@ -398,7 +398,21 @@ export function Qr({ text, label = 'Deposit address QR code' }: { text: string; 
 }
 
 const FromAnotherChain = lazy(() => import('@/flow/FromAnotherChain'))
-const flowEnabled = IS_MAINNET && CHAIN.id === 4663 && (import.meta.env.VITE_FLOW_PRIVY_APP_ID?.trim() || import.meta.env.VITE_FLOW_PREVIEW === '1')
+// PrivyProvider throws on a malformed app ID. Keep native Add funds available.
+const flowEnabled = IS_MAINNET && CHAIN.id === 4663 &&
+  (import.meta.env.VITE_FLOW_PRIVY_APP_ID?.trim().length === 25 || import.meta.env.VITE_FLOW_PREVIEW === '1')
+
+// A failed lazy import or wallet provider must leave the native route and
+// Furtive's token arrival handler mounted.
+class FlowBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    return this.state.failed
+      ? <p role="alert">Spice Flow is unavailable. Reload to check your funding activity before sending more.</p>
+      : this.props.children
+  }
+}
 
 export function AddSheet({ account, wallet, onDone }: { account: Account; wallet: Wallet; onDone: () => void }) {
   const [crossChain, setCrossChain] = useState(false)
@@ -519,11 +533,13 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
         </div>
       )}
       {canFund && crossChain ? (
-        <Suspense fallback={<p role="status">Loading Spice Flow…</p>}>
-          <FromAnotherChain key={recipient} recipient={recipient}
-            eligible={async () => (await betaStatus(account)).status === 'unlocked' && depositAddressFor(account) === wallet.depositAddress}
-            credit={(payment) => verifyPrivateCredit(account, payment)} onDone={onDone} />
-        </Suspense>
+        <FlowBoundary key={recipient}>
+          <Suspense fallback={<p role="status">Loading Spice Flow…</p>}>
+            <FromAnotherChain recipient={recipient}
+              eligible={async () => (await betaStatus(account)).status === 'unlocked' && depositAddressFor(account) === wallet.depositAddress}
+              credit={(payment) => verifyPrivateCredit(account, payment)} onDone={onDone} />
+          </Suspense>
+        </FlowBoundary>
       ) : <>
       <p className="mt-1.5 text-[14.5px] leading-relaxed text-muted">Send ETH or any token on Robinhood Chain to this address, from any wallet or exchange. It moves into your private balance by itself, and Furtive covers the gas for tokens.</p>
       <p className="mt-2 text-[13px] leading-relaxed font-medium text-ink">Robinhood Chain only. Tokens sent on another network will not show up here.</p>

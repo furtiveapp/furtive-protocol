@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildSpicenetWithdrawalBatch, type Asset, type UseSpiceSupplyResult } from '@spicenet-io/spiceflow-ui'
-import { getTokenBySymbol } from '@spicenet-io/spiceflow-core'
-import { type Address } from 'viem'
+import { getEscrowContractAddress, getTokenBySymbol, SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT } from '@spicenet-io/spiceflow-core'
+import { encodeFunctionData, erc20Abi, type Address } from 'viem'
 import { checkMarket, deliveryCall, parseBudget, readPlan } from '../src/flow/markets'
 
 const executor = '0x0000000000000000000000000000000000006a7f'
@@ -55,6 +55,7 @@ function fixture() {
       preview: { gasQuoteSource: 'estimated', netAmount: net, gasFee: fees.gasFee + 1156n },
     },
     feeQuote: {
+      sourceSpendCap: source.balance,
       actionDefinition: {
         amount: net, calls: [call], context: {
           beneficiary: recipient, executorAddress: executor, destinationToken: token,
@@ -62,8 +63,14 @@ function fixture() {
         },
       },
       batches: [
-        { chainId: source.chainId, calls: [] }, withdrawal,
-        { chainId: 4663, calls: [call], tokenTransfers: [{ token, from: 'escrow', to: executor, amount: gross }] },
+        { chainId: source.chainId, calls: [
+          deliveryCall(source.address, getEscrowContractAddress(source.chainId), gross),
+          deliveryCall(source.address, SPICE_GAS_FEE_RECIPIENT, 1156n),
+        ] }, withdrawal,
+        { chainId: 4663, calls: [
+          deliveryCall(token, SPICE_PLATFORM_FEE_RECIPIENT, fees.spicenetFee),
+          deliveryCall(token, SPICE_GAS_FEE_RECIPIENT, fees.gasFee), call,
+        ], tokenTransfers: [{ token, from: 'escrow', to: executor, amount: gross }] },
       ],
     },
   }
@@ -83,7 +90,7 @@ test('review binds SDK withdrawal, executor, source budget, fee split and delive
   changed.feeQuote.actionDefinition.context.feeBreakdown.gasFee++
   assert.throws(() => read(changed))
   const payout = fixture()
-  payout.feeQuote.batches[2].calls = [deliveryCall(destination.address, executor, net)]
+  payout.feeQuote.batches[2].calls[2] = deliveryCall(destination.address, executor, net)
   assert.throws(() => read(payout))
   const request = fixture()
   request.feeQuote.batches[1] = buildSpicenetWithdrawalBatch({
@@ -91,4 +98,46 @@ test('review binds SDK withdrawal, executor, source budget, fee split and delive
     deliveryAmount: gross, deliveryRecipient: recipient,
   })!
   assert.throws(() => read(request))
+})
+
+test('the displayed net cannot mask a diverted fee, altered escrow debit or an extra transfer', () => {
+  for (const mutate of [
+    (q: ReturnType<typeof fixture>['feeQuote']) => { q.sourceSpendCap++ },
+    (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[0].calls[0] = deliveryCall(source.address, executor, gross) },
+    (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[0].calls[1] = deliveryCall(source.address, SPICE_GAS_FEE_RECIPIENT, 1157n) },
+    (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[2].calls[0] = deliveryCall(destination.address, executor, fees.spicenetFee) },
+    (q: ReturnType<typeof fixture>['feeQuote']) => { q.batches[2].calls.unshift(deliveryCall(destination.address, executor, 1n)) },
+  ]) {
+    const f = fixture()
+    mutate(f.feeQuote)
+    assert.throws(() => readPlan(f as unknown as UseSpiceSupplyResult, source, source.balance, recipient, executor, destination.address))
+  }
+})
+
+test('a source swap cannot increase the native budget or approval, or underfund the escrow', () => {
+  const cap = 10n ** 16n
+  const eth = { ...source, address: '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' as Address, isNative: true, decimals: 18, symbol: 'ETH', balance: cap }
+  const wrapped = '0x4200000000000000000000000000000000000006'
+  const router = '0x2626664c2603336E57B271c5C0b26F421741e481'
+  const read = (value = cap, allowance = cap, minimum = source.balance, changed = false) => {
+    const calls = [
+      { to: wrapped, value, data: '0xd0e30db0' },
+      { to: wrapped, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [router, allowance] }) },
+      { to: router, value: 0n, data: '0x04e45aaf' },
+    ]
+    const f = fixture()
+    f.fees.sourceSpendCap = f.feeQuote.sourceSpendCap = cap
+    const swap = { calls: structuredClone(calls), amountOutMinimum: minimum }
+    if (changed) calls[2].data = '0x00000000'
+    const [deposit, ...rest] = f.feeQuote.batches
+    const flow = { ...f, quote: { sourceSwap: swap }, feeQuote: {
+      ...f.feeQuote, batches: [{ ...deposit, calls: [...calls, ...deposit.calls] }, ...rest],
+    } }
+    return readPlan(flow as unknown as UseSpiceSupplyResult, eth, cap, recipient, executor, destination.address)
+  }
+  assert.equal(read().net, net)
+  assert.throws(() => read(cap + 1n))
+  assert.throws(() => read(cap, cap + 1n))
+  assert.throws(() => read(cap, cap, source.balance - 1n))
+  assert.throws(() => read(cap, cap, source.balance, true))
 })

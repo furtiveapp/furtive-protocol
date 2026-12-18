@@ -1,5 +1,5 @@
 // What the app does with the vault: read the private balance, add funds, send out.
-import { createPublicClient, createWalletClient, encodeAbiParameters, http, parseAbi, parseAbiItem, parseEventLogs, getAddress, isAddressEqual, formatUnits, type Address, type Hex, type TransactionReceipt } from 'viem'
+import { createPublicClient, createWalletClient, encodeAbiParameters, http, parseAbi, parseAbiItem, parseEventLogs, getAddress, isAddressEqual, formatUnits, type Address, type Hex, type Log, type TransactionReceipt } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { createNote } from '@sdk/core.mjs'
 import { sealNote, decoyNote, type Account } from '@sdk/wallet.mjs'
@@ -149,25 +149,47 @@ export async function verifyPrivateCredit(account: Account, delivery: { hash: He
     throw new Error('Could not verify this delivery to your Furtive deposit address.')
   }
   const head = await client.getBlockNumber({ cacheTime: 0 })
-  let credited = 0n
-  const seen = new Set<Hex>()
-  for (let fromBlock = paid.blockNumber; fromBlock <= head; fromBlock += SPAN) {
-    const end = fromBlock + SPAN - 1n
-    const transfers = await client.getLogs({ address: USDG, event: transferEvent, args: { from: address }, strict: true, fromBlock, toBlock: end < head ? end : head })
-    for (const t of transfers) {
-      if (t.blockNumber < paid.blockNumber || (t.blockNumber === paid.blockNumber && t.transactionIndex <= paid.transactionIndex)) continue
-      if (t.removed || !t.args.value || seen.has(t.transactionHash)) continue
-      seen.add(t.transactionHash)
-      const receipt = await client.getTransactionReceipt({ hash: t.transactionHash })
-      if (receipt.transactionHash !== t.transactionHash || receipt.blockNumber !== t.blockNumber || receipt.transactionIndex !== t.transactionIndex) {
-        throw new Error('Could not verify the USDG deposit receipt.')
-      }
-      if (!(await creditedUSDG(account, address, receipt, t.args.value))) return credited
-      credited += t.args.value
-      if (credited >= delivery.amount) return delivery.amount
+  if (head < paid.blockNumber) throw new Error('Waiting for the delivery block.')
+  // Two arrivals can overlap in transit. Attribute vault moves oldest first so
+  // one note cannot credit both. Reconstruct the balance before this delivery
+  // from the current block, since Robinhood's public RPC prunes old balances.
+  const pending = await client.readContract({ address: USDG, abi: ERC20_ABI, functionName: 'balanceOf', args: [address], blockNumber: head })
+  let earlier = pending - delivery.amount
+  const outgoing: Log<bigint, number, false, typeof transferEvent, true>[] = []
+  const seen = new Set<string>()
+  const span = 10_000_000n // RPC limit for single-contract indexed transfers
+  for (let fromBlock = paid.blockNumber; fromBlock <= head; fromBlock += span) {
+    const end = fromBlock + span - 1n
+    const filter = { address: USDG, event: transferEvent, strict: true, fromBlock, toBlock: end < head ? end : head } as const
+    const [sent, received] = await Promise.all([
+      client.getLogs({ ...filter, args: { from: address } }),
+      client.getLogs({ ...filter, args: { to: address } }),
+    ])
+    for (const t of [...sent, ...received]) {
+      if (!isAddressEqual(t.address, USDG) || t.blockNumber < fromBlock || t.blockNumber > filter.toBlock) throw new Error('Unexpected USDG transfer history.')
+      if (t.blockNumber === paid.blockNumber && t.transactionIndex <= paid.transactionIndex) continue
+      const key = t.transactionHash + ':' + t.logIndex
+      if (seen.has(key) || t.removed || !t.args.value || isAddressEqual(t.args.from, t.args.to)) continue
+      seen.add(key)
+      if (isAddressEqual(t.args.from, address)) {
+        earlier += t.args.value
+        outgoing.push(t)
+      } else if (isAddressEqual(t.args.to, address)) earlier -= t.args.value
     }
   }
-  return credited
+  if (!outgoing.length) return 0n
+  if (earlier < 0n) throw new Error('Waiting for complete USDG transfer history.')
+  let credited = -earlier
+  outgoing.sort((a, b) => Number(a.blockNumber - b.blockNumber) || a.transactionIndex - b.transactionIndex)
+  for (const t of outgoing) {
+    const receipt = await client.getTransactionReceipt({ hash: t.transactionHash })
+    if (receipt.transactionHash !== t.transactionHash || receipt.blockNumber !== t.blockNumber || receipt.blockHash !== t.blockHash ||
+      receipt.transactionIndex !== t.transactionIndex || !isAddressEqual(t.args.to, VAULT) ||
+      !(await creditedUSDG(account, address, receipt, t.args.value))) break
+    credited += t.args.value
+    if (credited >= delivery.amount) return delivery.amount
+  }
+  return credited > 0n ? credited : 0n
 }
 
 export type Arrived = { address: Address; symbol: string; decimals: number; amount: bigint }

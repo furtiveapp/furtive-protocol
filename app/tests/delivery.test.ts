@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { getEscrowContractAddress, SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT } from '@spicenet-io/spiceflow-core'
 import { type AcceptedActionStatus } from '@spicenet-io/spiceflow-ui'
 import { encodeAbiParameters, keccak256, pad, parseAbiParameters, toHex, type Address, type TransactionReceipt } from 'viem'
-import { originalPayout, readDelivery, unfundedCancellation } from '../src/flow/delivery'
+import { fundingHistoryKey, originalPayout, readDelivery, reconcileFunding, unfundedCancellation } from '../src/flow/delivery'
 
 const token = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168'
 const payer = '0x2222222222222222222222222222222222222222'
@@ -80,4 +80,50 @@ test('reopen uses the original destination step, retaining a hold after source p
   assert.throws(() => originalPayout(action, other))
   steps[2].chainId = 46630
   assert.throws(() => originalPayout(action, payer))
+})
+
+function action(id: string, status: string, payout: string | null): AcceptedActionStatus {
+  const steps = [8453, 4321, 4663].map((chainId, index) => ({
+    chainId, index, status: index === 0 ? 'success' : status,
+    transactionHash: [blockHash, null, payout][index],
+  }))
+  return {
+    actionId: id, createdAt: '2026-12-18T00:00:00Z', user: payer, autoContinue: true, status,
+    intents: [{ intentId: id + '/0', status, steps }],
+  }
+}
+
+test('an older stopped payout retains its own hold and support ID despite a newer success', async () => {
+  const newest = action('newest', 'success', hash)
+  const stopped = action('stopped', 'error', null)
+  for (const outcome of ['unresolved', 'cancelled', 'offline']) {
+    const reads: string[] = []
+    const result = await reconcileFunding([newest, stopped], payer, new AbortController().signal,
+      async tx => { reads.push(tx); return { hash: tx, amount: net } },
+      async id => { reads.push(id); if (outcome === 'offline') throw Error('offline'); return outcome })
+    assert.deepEqual(reads, ['stopped'])
+    assert.deepEqual(result, { action: stopped, paid: null, stopped: true })
+  }
+})
+
+test('history comparison sees older step changes before submission and during recovery', () => {
+  const history = [action('newest', 'success', hash), action('older', 'error', null)]
+  const key = fundingHistoryKey(history)
+  assert.equal(fundingHistoryKey(structuredClone(history)), key)
+  history[1].intents[0].steps[2].transactionHash = blockHash
+  assert.notEqual(fundingHistoryKey(history), key)
+})
+
+test('a verified payout elsewhere and an unfunded cancellation neither hide nor block the latest local credit', async () => {
+  const elsewhere = action('elsewhere', 'error', blockHash)
+  const cancelled = action('unfunded', 'error', null)
+  cancelled.intents[0].steps[0] = { index: 0, chainId: 8453, status: 'error', transactionHash: null }
+  const latest = action('latest', 'success', hash)
+  const old = action('historical', 'success', withdrawalKey)
+  const reads: string[] = []
+  const result = await reconcileFunding([elsewhere, cancelled, latest, old], payer, new AbortController().signal,
+    async tx => { reads.push(tx); return tx === blockHash ? null : { hash: tx, amount: net } },
+    async id => { reads.push(id); return 'cancelled' })
+  assert.deepEqual(reads, [blockHash, 'unfunded', hash])
+  assert.deepEqual(result, { action: latest, paid: { hash, amount: net }, stopped: false })
 })

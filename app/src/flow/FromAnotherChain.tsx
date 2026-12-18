@@ -1,6 +1,6 @@
 import { Buffer } from 'buffer'
 import { useState } from 'react'
-import { getEmbeddedConnectedWallet, PrivyProvider, useActiveWallet, useCreateWallet, usePrivy, useWallets } from '@privy-io/react-auth'
+import { getEmbeddedConnectedWallet, PrivyProvider, useActiveWallet, useConnectWallet, useCreateWallet, usePrivy, useWallets } from '@privy-io/react-auth'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { relayerService, SpiceFlowProvider, useSpiceAccount } from '@spicenet-io/spiceflow-ui'
 import { createConfig, http, WagmiProvider } from 'wagmi'
@@ -27,11 +27,25 @@ type Props = Host & { addToken: (token: CustomToken) => void }
 function Wallet(props: Props) {
   const { ready, user, authenticated, login, logout } = usePrivy()
   const { wallets, ready: loaded } = useWallets()
-  const { connect, setActiveWallet } = useActiveWallet()
+  const { setActiveWallet } = useActiveWallet()
   const { createWallet } = useCreateWallet()
   const { embeddedAddress, externalAddress } = useSpiceAccount()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const { connectWallet } = useConnectWallet({
+    onSuccess: ({ wallet }) => {
+      if (!authenticated || !embeddedAddress) return
+      if (wallet.type !== 'ethereum' || wallet.connectorType === 'embedded' ||
+          wallet.address.toLowerCase() === embeddedAddress.toLowerCase() ||
+          wallet.address.toLowerCase() === props.recipient.toLowerCase()) {
+        setError('Choose a separate external Ethereum wallet.')
+        return
+      }
+      setActiveWallet(wallet)
+      setError('')
+    },
+    onError: () => setError('Source wallet connection did not finish. Try again.'),
+  })
   const setup = async (action: () => Promise<unknown>) => {
     setError('')
     setBusy(true)
@@ -53,10 +67,10 @@ function Wallet(props: Props) {
     embedded && embeddedAddress && embedded.address.toLowerCase() === embeddedAddress.toLowerCase() &&
     linked.address.toLowerCase() === embeddedAddress.toLowerCase() && !isAddressEqual(embeddedAddress, props.recipient) &&
     (!externalAddress || (!isAddressEqual(externalAddress, props.recipient) && !isAddressEqual(externalAddress, embeddedAddress)))
-  const connectSource = () => setup(async () => {
-    const { wallet } = await connect({ reset: true })
-    if (wallet && wallet.connectorType !== 'embedded') setActiveWallet(wallet)
-  })
+  const connectSource = () => {
+    setError('')
+    connectWallet({ walletChainType: 'ethereum-only' })
+  }
   return <>
     {canCreate ? <>
       <p>Create a separate funding wallet with this email. Use this email to recover it. Your Furtive recovery words stay separate.</p>

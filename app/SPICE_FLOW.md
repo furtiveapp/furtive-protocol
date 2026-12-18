@@ -18,7 +18,7 @@ npm run build
 The app defaults to testnet. Leave both Flow settings unset to keep the original Add funds screen. To review the new choice, retain Furtive's existing `VITE_RELAYER_URL` for beta eligibility, `VITE_RELAYER_MAINNET_URL` for mainnet and optional `VITE_MAINNET_RPC`. Use `VITE_MAINNET_OPEN=1` and an unlocked beta account on Robinhood Chain mainnet (4663).
 
 - For unsigned review, set `VITE_FLOW_PREVIEW=1`. This overrides the wallet setting, supplies example source positions and requests live estimates. The preview has no submission button.
-- For wallet testing, unset `VITE_FLOW_PREVIEW` and set `VITE_FLOW_PRIVY_APP_ID` to the public ID of a dedicated Furtive-controlled Privy app. Register the intended origins and enable email sign-in, recoverable embedded EVM wallets and EIP-7702 authorization. Keep the same app ID for returning users. Never include secrets in Vite variables.
+- For wallet testing, unset `VITE_FLOW_PREVIEW` and set `VITE_FLOW_PRIVY_APP_ID` to the 25-character public ID of a dedicated Furtive-controlled Privy app. Register the intended origins and enable email sign-in, recoverable embedded EVM wallets and EIP-7702 authorization. Keep the same app ID for returning users. Never include secrets in Vite variables. Check the intended external wallets in the mobile browser and Telegram webview with the production Privy settings.
 - Rebuild after changing these settings. Check that the target origin can reach the configured Privy services, the public RPCs in `src/flow/rpc.ts`, the Spicenet submission API and the settlement reads in `src/flow/markets.ts`. A missing fee estimate, liquidity check, eligibility response or capacity read blocks funding.
 
 ## What to check before enabling
@@ -29,5 +29,11 @@ The app defaults to testnet. Leave both Flow settings unset to keep the original
 4. Recheck the per-deposit limit and total capacity less held and escrowed USDG. A quote reserves no space. If the pool fills in transit, move only the available amount. The remainder stays at the deposit address. Retry the remaining vault move when space returns.
 5. Interrupt a test after submission and reopen with the original login. Reconcile through the SDK's submission lookup, action history, recovery status and onchain receipts. A stopped payout with confirmed funding requires resolution against the original action ID. Never resubmit funds to fix a missing payout.
 6. Verify the escrow withdrawal, fee transfers and final USDG transfer in the Robinhood receipt. Separately verify each later Furtive vault deposit and the matching note for this account. Delivery alone cannot prove private credit.
+
+## Recovery checks
+
+- An external wallet needs native gas in addition to its transfer. Check zero gas, refusal of the wallet prompt and a balance drop between review and confirmation. A payment request that was already accepted remains with the original backend action.
+- The app checks the SDK's recent wallet actions and its separate pending-action check. Test an older stopped payout alongside a newer successful payment. A pending or stopped payment should keep its own action ID visible. Historical support investigations beyond the recent list require the original backend record.
+- Simulate the gas sponsor refusing a vault move, then retry when available. Each approval should cover only the amount being moved. Check both the transfer and the account's decrypted deposit note. For overlapping arrivals, the app allocates verified vault deposits to the oldest funds first. It reconstructs the earlier balance from a block-pinned balance and indexed USDG transfers.
 
 Local tests use synthetic actions, RPC responses and notes. Before release, complete an authorized beta acceptance with the actual wallet configuration and verify both receipts. Furtive controls review, merge and deployment.

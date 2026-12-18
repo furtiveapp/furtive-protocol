@@ -115,16 +115,21 @@ async function deposit(value: bigint, index: number, owner = account) {
     topics: encodeEventTopics({ abi: events, eventName: 'Deposited', args: { asset: USDG } }),
     data: encodeAbiParameters(parseAbiParameters('uint256, uint256, uint256, bytes'), [value, note.commitment, BigInt(index), await sealNote(owner.viewKey, note)]),
   }
-  const t = { transactionHash: toHex(index + 2, { size: 32 }), args: { value }, blockNumber, transactionIndex: index }
+  const t = {
+    address: USDG, transactionHash: toHex(index + 2, { size: 32 }), blockHash: toHex(blockNumber, { size: 32 }),
+    args: { from: address, to: VAULT, value }, blockNumber, transactionIndex: index, logIndex: index,
+  }
   return { t, receipt: { ...t, from: address, to: VAULT, status: 'success', logs: [transfer(address, VAULT, value), depositLog] } }
 }
 
-function history(...deposits: Awaited<ReturnType<typeof deposit>>[]) {
-  capacity()
-  client.getLogs = async (r: {address: Address; args: { from: Address }; fromBlock: bigint}) => {
+function history(pending: bigint, ...deposits: Awaited<ReturnType<typeof deposit>>[]) {
+  capacity({ balanceOf: pending })
+  const arrivals: typeof deposits[number]['t'][] = []
+  client.getLogs = async (r: {address: Address; args: { from?: Address; to?: Address }; fromBlock: bigint}) => {
     assert.equal(r.address, USDG)
-    assert.equal(r.args.from, address)
     assert.equal(r.fromBlock, blockNumber)
+    if (r.args.to === address) return arrivals
+    assert.equal(r.args.from, address)
     return deposits.map((d) => d.t)
   }
   client.getTransactionReceipt = async ({ hash }: { hash: Hex }) => {
@@ -133,25 +138,75 @@ function history(...deposits: Awaited<ReturnType<typeof deposit>>[]) {
     assert.ok(match)
     return match.receipt
   }
+  return arrivals
 }
 
 test('delivery alone is public, only subsequent distinct verified note credits count, including partial capacity', async () => {
-  history()
+  history(amount)
   assert.equal(await verifyPrivateCredit(account, delivery), 0n)
   await assert.rejects(verifyPrivateCredit(account, { ...delivery, amount: amount + 1n }), /delivery/)
   const before = await deposit(amount, 0)
   const partial = await deposit(10_000_000n, 2)
-  history(before, partial, partial)
+  history(amount - 10_000_000n, before, partial, partial)
   assert.equal(await verifyPrivateCredit(account, delivery), 10_000_000n)
-  history(before, partial, await deposit(amount - 10_000_000n, 3))
+  history(0n, before, partial, await deposit(amount - 10_000_000n, 3))
   assert.equal(await verifyPrivateCredit(account, delivery), amount)
 })
 
+test('overlapping deposits consume earlier USDG first and never credit the same note twice', async () => {
+  const first = await deposit(amount, 2)
+  const next = await deposit(4_000_000n, 3)
+  history(amount, first)
+  assert.equal(await verifyPrivateCredit(account, delivery), 0n)
+  history(amount - 4_000_000n, next, first)
+  assert.equal(await verifyPrivateCredit(account, delivery), 4_000_000n)
+  history(0n, next, first, await deposit(amount - 4_000_000n, 4))
+  assert.equal(await verifyPrivateCredit(account, delivery), amount)
+
+  // A later incoming transfer in the same block must not hide an earlier
+  // credit. Duplicated logs and a self-transfer must not change it either.
+  const arrivals = history(amount, next)
+  const later = { ...first.t, args: { from: USDG, to: address, value: 4_000_000n } }
+  arrivals.push(later, later, { ...later, logIndex: 9, args: { ...later.args, from: address } })
+  assert.equal(await verifyPrivateCredit(account, delivery), 4_000_000n)
+})
+
+test('incomplete or inconsistent transfer history cannot establish private credit', async () => {
+  const partial = await deposit(10_000_000n, 2)
+  history(0n, partial)
+  await assert.rejects(verifyPrivateCredit(account, delivery), /complete USDG/)
+  history(amount - 10_000_000n, partial)
+  partial.receipt.blockHash = toHex(blockNumber + 1n, { size: 32 })
+  assert.equal(await verifyPrivateCredit(account, delivery), 0n)
+  partial.t.address = VAULT
+  await assert.rejects(verifyPrivateCredit(account, delivery), /Unexpected USDG/)
+})
+
+test('old deliveries need no archive state and use bounded, nonoverlapping RPC ranges', async () => {
+  const head = blockNumber + 10_000_000n
+  const move = await deposit(amount, 2)
+  move.t.blockNumber = move.receipt.blockNumber = head
+  history(0n, move)
+  client.getBlockNumber = async () => head
+  client.readContract = async (r: { blockNumber: bigint }) => {
+    assert.equal(r.blockNumber, head)
+    return 0n
+  }
+  const ranges: [bigint, bigint][] = []
+  client.getLogs = async (r: { fromBlock: bigint; toBlock: bigint; args: { from?: Address } }) => {
+    if (!r.args.from) return []
+    ranges.push([r.fromBlock, r.toBlock])
+    return r.toBlock === head ? [move.t] : []
+  }
+  assert.equal(await verifyPrivateCredit(account, delivery), amount)
+  assert.deepEqual(ranges, [[blockNumber, head - 1n], [head, head]])
+})
+
 test('no credit for a foreign note, reverted deposit, wrong emitter or transfer without the vault note', async () => {
-  history(await deposit(amount, 2, await accountFromPhrase(newPhrase())))
+  history(0n, await deposit(amount, 2, await accountFromPhrase(newPhrase())))
   assert.equal(await verifyPrivateCredit(account, delivery), 0n)
   const paid = await deposit(amount, 2)
-  history(paid)
+  history(0n, paid)
   paid.receipt.status = 'reverted'
   assert.equal(await verifyPrivateCredit(account, delivery), 0n)
   paid.receipt.status = 'success'

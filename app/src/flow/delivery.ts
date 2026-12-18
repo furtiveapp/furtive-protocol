@@ -57,3 +57,53 @@ export function unfundedCancellation(action: AcceptedActionStatus, recovery: str
   return recovery === 'cancelled' && action.intents[0].steps.every(step =>
     !step.transactionHash && !['completed', 'success'].includes(step.status))
 }
+
+// Include every action and step in the SDK's bounded wallet history. An older
+// payout can change even if the newest action has already completed.
+export function fundingHistoryKey(actions: AcceptedActionStatus[]) {
+  return JSON.stringify(actions.map(a => [a.actionId, a.user, a.autoContinue, a.status,
+    a.intents.map(i => [i.intentId, i.status, i.steps.map(s => [s.index, s.chainId, s.status, s.transactionHash])])]))
+}
+
+export async function reconcileFunding(
+  actions: AcceptedActionStatus[], executor: Address, signal: AbortSignal,
+  verify: (hash: Hash) => Promise<Delivery | null>,
+  recoveryStatus: (actionId: string) => Promise<string>,
+) {
+  // Check all potentially unpaid actions first. A terminal cancellation may
+  // have closed only the payout, after source funding succeeded.
+  const routes = actions.filter(a => a.intents[0]?.steps.at(-1)?.chainId === 4663)
+  const open = routes.filter(a => a.status !== 'success')
+  const complete = routes.filter(a => a.status === 'success')
+  let latest: { action: AcceptedActionStatus; paid: Delivery; stopped: false } | null = null
+  for (const action of [...open, ...complete]) {
+    signal.throwIfAborted()
+    // History is newest first. Stop reading old successes after finding the
+    // most recent verified delivery to this particular Furtive address.
+    if (latest && action.status === 'success' && routes.indexOf(action) > routes.indexOf(latest.action)) break
+    const hash = originalPayout(action, executor)
+    if (hash) {
+      try {
+        const paid = await verify(hash)
+        if (paid && (!latest || routes.indexOf(action) < routes.indexOf(latest.action)))
+          latest = { action, paid, stopped: false }
+        // A null result proves the funds went to a different Furtive account.
+        continue
+      } catch {
+        // A missing or reverted receipt does not prove the source was unpaid.
+      }
+    }
+    signal.throwIfAborted()
+    const recovery = await recoveryStatus(action.actionId).catch(() => {
+      signal.throwIfAborted()
+      return 'unresolved'
+    })
+    if (!unfundedCancellation(action, recovery)) {
+      // The API reports stopped execution as error while settlement can still
+      // be unresolved. Keep polling and show the original action for support.
+      const stopped = recovery === 'cancelled' || action.status === 'error' || action.status === 'cancelled'
+      return { action, paid: null, stopped }
+    }
+  }
+  return latest
+}

@@ -66,10 +66,18 @@ async function externalGas({ source, executor, cap }: Plan) {
   const client = rpc(source.chainId)
   const transfer = source.isNative ? { to: executor, value: cap } : deliveryCall(source.address, executor, cap)
   const tx = { account: source.owner!, ...transfer }
-  const [gas, price, l1] = await Promise.all([
+  const [gas, price, l1, fees, balance] = await Promise.all([
     client.estimateGas(tx), client.getGasPrice(),
     source.chainId === base.id ? estimateL1Fee(client, { ...tx, chain: base }) : 0n,
+    client.estimateFeesPerGas(), client.getBalance({ address: source.owner! }),
   ])
+  // The SDK reserves 120% of the maximum gas fee before prompting for
+  // the external transfer. Check it here too, before admitting the action.
+  const reservePrice = fees.maxFeePerGas ?? fees.gasPrice
+  if (!reservePrice || !gas || !price) throw Error('Unable to estimate wallet gas.')
+  const reserve = (gas * reservePrice * 120n + 99n) / 100n + l1
+  if (balance < reserve + (source.isNative ? cap : 0n))
+    throw Error('Not enough ' + client.chain.nativeCurrency.symbol + ' for network gas in your source wallet.')
   return gas * price + l1
 }
 

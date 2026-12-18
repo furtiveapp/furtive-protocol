@@ -9,7 +9,7 @@ import { assertFundingCapacity, readFundingCapacity } from '@/lib/furtive'
 import { networks, previewSources, slippage, useFundingQuote, type Review } from './quote'
 import { parseBudget } from './markets'
 import { previousFunding, verifyDelivery } from './recovery'
-import type { Delivery } from './delivery'
+import { fundingHistoryKey, type Delivery } from './delivery'
 
 export type Host = {
   recipient: Address
@@ -65,12 +65,13 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
   })
   const history = useSpiceActionActivity(executor, !preview)
   const latest = history.actions[0]
+  const historyKey = fundingHistoryKey(history.actions)
   const previous = useQuery({
-    queryKey: ['delivery', executor, recipient, latest?.actionId, latest?.status, latest?.intents[0]?.steps],
+    queryKey: ['delivery', executor, recipient, historyKey],
     enabled: !preview && !!latest && !paid,
     queryFn: ({ signal }) => previousFunding(history.actions, executor, recipient, signal),
     refetchInterval: q => q.state.error || (q.state.data && !q.state.data.paid) ? 10_000 : false,
-    staleTime: Infinity,
+    staleTime: Infinity, gcTime: 0,
   })
   const delivery = paid ?? previous.data?.paid
   const privateCredit = useQuery({
@@ -94,7 +95,7 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
           throw error
         }),
       ])
-      if (!mounted.current || !allowed || actions[0]?.actionId !== latest?.actionId || actions[0]?.status !== latest?.status)
+      if (!mounted.current || !allowed || fundingHistoryKey(actions) !== historyKey)
         throw Error('Check beta access and your latest funding activity before continuing.')
       consent.current = plan
     },
@@ -135,20 +136,21 @@ export function Funding({ recipient, executor, eligible, credit, onDone, preview
         <><p className="mt-3">Confirming private credit…</p>
           {status.finalizationError && !status.finalizing && <Button variant="soft" onClick={() => flow.retryFinalization()}>Recheck credit</Button>}</> :
         <p className="mt-3 text-muted">{privateCredit.data ? usd(privateCredit.data) + ' credited to the vault. ' : ''}
-          Waiting for Furtive to credit your private balance. Do not send again.</p>}
+          {privateCredit.error ? 'Could not verify private credit. Checking again.' :
+            'Waiting for Furtive to credit your private balance.'} Do not send again.</p>}
     </div>
   )
-  const original = status.actionId ? history.actions.find(a => a.actionId === status.actionId) :
+  const stopped = previous.data?.stopped
+  const original = stopped ? previous.data?.action : status.actionId ? history.actions.find(a => a.actionId === status.actionId) :
     !status.isExecuting && !status.submissionStatus ? previous.data?.action ?? (previous.error ? latest : undefined) : undefined
   const first = original?.intents[0].steps[0]
-  const stopped = original && previous.data?.action.actionId === original.actionId && previous.data.recovery === 'cancelled'
   if (active || held) return <div role="status" className="my-5 space-y-2 text-[14px]">
     {first && ['completed', 'success'].includes(first.status) && <p>Source funding confirmed.</p>}
     <p>{stopped ? 'The original payout stopped. Contact Furtive support with this action ID to resolve it. Do not send again.' :
       status.finalizationError || status.statusMsg || (previous.error || history.error ?
         'Could not verify your last payment. Do not send again.' : original ? 'Checking the original delivery…' : 'Checking your funding activity…')}</p>
     {status.error && <p>{status.error}</p>}
-    {(status.actionId || original) && <p className="break-all text-muted">Action {status.actionId ?? original?.actionId}</p>}
+    {(status.actionId || original) && <p className="break-all text-muted">Action {original?.actionId ?? status.actionId}</p>}
     {first?.transactionHash && <p className="break-all text-muted">Source transaction {first.transactionHash}</p>}
     {!stopped && (status.submissionStatus || status.pending || previous.data) &&
       <p>Keep the same wallet. Wait for confirmation before sending more.</p>}
