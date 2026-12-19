@@ -1,6 +1,6 @@
 # Funding a Furtive buy with ETH
 
-On Robinhood Chain mainnet (4663), an unlocked beta account can choose **Add funds → From another chain**. A Telegram Buy ticket with insufficient ETH opens the same screen through **Add ETH to buy**. After funding, the ticket keeps the edited amount and waits for a fresh Buy tap. Funding alone never submits that trade.
+On Robinhood Chain mainnet (4663), an unlocked beta account can choose **Add funds → From another chain**. A Telegram Buy ticket opens the same screen through **Add ETH to buy** for a zero ETH balance or **Add more ETH** for a shortfall. After funding, the ticket keeps the edited amount and waits for a fresh Buy tap. Funding alone never submits that trade.
 
 ## Setup
 
@@ -16,7 +16,8 @@ npm run build
 Keep Furtive’s existing relayer settings, mainnet RPC and proof assets. Set `VITE_MAINNET_OPEN=1` for mainnet. Leaving both Flow settings unset keeps the original funding choice and assets-only build.
 
 - For an unsigned preview, set `VITE_FLOW_PREVIEW=1`. This uses example balances and live estimates with no submission button.
-- For the wallet build, leave `VITE_FLOW_PREVIEW` unset and set `VITE_FLOW_PRIVY_APP_ID=cmltzt02300i20cl8zqgzgho8`. This is Spicenet’s fixed public production app ID for both web and Telegram. Spicenet manages Privy and registered the exact origins `https://furtive.app` and `https://app.furtive.app`. A Mini App served from either origin uses that same registration. A different preview host needs its own origin entry in this same app.
+- For the wallet build, leave `VITE_FLOW_PREVIEW` unset and set `VITE_FLOW_PRIVY_APP_ID=cmltzt02300i20cl8zqgzgho8`. This is Spicenet’s fixed public production app ID for both web and Telegram.
+- Spicenet manages the Privy configuration. It includes `https://furtive.app` and `https://app.furtive.app`, plus a permanent entry for `https://web.telegram.org`. Telegram Web embeds the Mini App, so the wallet requires both the Mini App origin and the Telegram Web parent. A different preview host needs its own origin entry in the same app.
 - Keep the ID fixed across upgrades. A returning user signs in with the same email to recover the same Flow funding wallet. Furtive’s account, recovery words, deposit address and private notes stay separate. Never put secrets in Vite variables.
 
 Rebuild after changing settings. For local wallet review use `http://localhost:5173` with the existing Vite Cloudflare plugin. For a configured build, serve the generated Cloudflare Worker **and** its client assets together. The Wrangler deploy configuration points to both. A static-only copy cannot serve the market check.
@@ -40,4 +41,8 @@ Reopen **From another chain** with the original email. Recovery uses SDK action 
 
 If the payout stops, contact **Spicenet support** with the original action ID. Do not send again. If the deposit nonce has already been used and the note cannot be verified, check the original vault transaction before taking further action.
 
-Furtive owns the signing regression, merge and deployment. The earlier funded desktop beta test used the previous USDG payout. The native ETH route still needs funded verification through a Telegram launch of this build.
+## Verification status
+
+The funded preview test in Telegram Web on Chrome confirmed native ETH delivery, matching private credit and a return to the edited Buy ticket without a trade. After Spicenet made the Telegram Web origin permanent, opening the Mini App again through the test bot recovered the same Flow wallet and verified the previous deposit through **Add funds → From another chain**. No second transfer was needed.
+
+The test covered the preview bot. The production bot and native Telegram mobile and desktop clients still need verification on this build. Furtive owns the signing regression, merge and deployment.
