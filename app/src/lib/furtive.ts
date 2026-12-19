@@ -81,7 +81,9 @@ export async function addFunds(account: Account, amount: bigint) {
     args: [ETH, amount, note.npk, await sealNote(account.viewKey, note)],
     value: amount,
   })
-  await client.waitForTransactionReceipt({ hash })
+  const receipt = await client.waitForTransactionReceipt({ hash })
+  if (receipt.status !== 'success' || receipt.transactionHash !== hash)
+    throw new Error('The ETH vault move was not confirmed. Check your balance before continuing.')
   return hash
 }
 

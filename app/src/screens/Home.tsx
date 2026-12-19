@@ -429,11 +429,12 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   const canFund = eligible === account && flowEnabled && currentWallet
   const [copied, setCopied] = useState(false)
   const [arrival, setArrival] = useState<{
-    recipient: string; balance: bigint; amount: bigint; kind: 'flow' | 'direct' | 'older' | 'unknown'
+    recipient: string; balance: bigint; amount: bigint; kind: 'flow' | 'direct' | 'unknown'
   }>()
   const [retry, setRetry] = useState(0)
   const [flowBusy, setFlowBusy] = useState(false)
   const [tokenBusy, setTokenBusy] = useState(false)
+  const [scanningTokens, setScanningTokens] = useState(false)
   const direct = !(canFund && crossChain)
   const checked = direct && arrival?.recipient === recipient && arrival.balance === wallet.depositBalance ? arrival : null
   const amount = checked?.amount
@@ -467,18 +468,18 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   useEffect(() => {
     setArrival(undefined)
     if (!currentWallet || !direct) return
-    let current = true
+    const controller = new AbortController()
     const balance = wallet.depositBalance
     async function check() {
       const kind = flowEnabled && balance > GAS_RESERVE
-        ? await (await import('@/flow/recovery')).classifyArrival(recipient, balance, paid => verifyEthCredit(account, paid)) : 'direct'
+        ? await (await import('@/flow/recovery')).classifyArrival(recipient, balance, paid => verifyEthCredit(account, paid), controller.signal) : 'direct'
       const amount = kind === 'flow' || balance <= GAS_RESERVE ? 0n : await depositable(balance)
-      if (current) setArrival({ recipient, balance, amount, kind })
+      if (!controller.signal.aborted) setArrival({ recipient, balance, amount, kind })
     }
     check().catch(() => {
-      if (current) setArrival({ recipient, balance, amount: 0n, kind: 'unknown' })
+      if (!controller.signal.aborted) setArrival({ recipient, balance, amount: 0n, kind: 'unknown' })
     })
-    return () => { current = false }
+    return () => controller.abort()
   }, [wallet.depositBalance, currentWallet, recipient, direct, retry, account])
 
   const auto = useRef(false)
@@ -489,6 +490,14 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checked, amount, currentWallet, tokenBusy, flowBusy])
+
+  // ETH and tokens share a signer. Let the token watcher finish after the
+  // direct ETH receipt instead of closing the sheet while it is still busy.
+  useEffect(() => {
+    if (!done || !checked || tokenBusy || scanningTokens) return
+    const id = setTimeout(onDone, 3200)
+    return () => clearTimeout(id)
+  }, [done, checked, tokenBusy, scanningTokens, onDone])
 
   const copy = async () => {
     try {
@@ -509,7 +518,6 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
       logActivity(account, { kind: 'add', amount: eth(amount), hash, at: Date.now() })
       notify('success')
       setDone(true)
-      setTimeout(onDone, 3200)
     } catch (e) {
       notify('error')
       setError(friendly(e))
@@ -532,6 +540,8 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
             {eth(moved.amount)} ETH is now private.{moved.fee > 0n && <> The network took {eth(moved.fee)} ETH to move it in.</>}
           </p>
         )}
+        {flowEnabled && <TokenArrivals key={recipient} account={account} wallet={wallet}
+          onBusy={setTokenBusy} onFinalScan={setScanningTokens} paused={checked?.kind !== 'direct'} />}
       </motion.div>
     )
   }
@@ -613,11 +623,6 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
       </>}
       {checked?.kind === 'flow' && <p className="mt-3 text-sm" role="status">Open From another chain with your original email to finish the ETH deposit. Do not send again.</p>}
       {checked?.kind === 'unknown' && <Button className="mt-3" variant="soft" onClick={() => setRetry(n => n + 1)}>Recheck deposit</Button>}
-      {checked?.kind === 'older' && !error && <>
-        <p className="mt-3 text-sm">For a cross-chain deposit, open From another chain to finish it. Only move this ETH here if you sent it directly on Robinhood Chain.</p>
-        {amount ? <Button className="mt-3" disabled={busy} onClick={move}>Move direct ETH into Furtive</Button> :
-          <Button className="mt-3" variant="soft" onClick={() => setRetry(n => n + 1)}>Recheck available space and fees</Button>}
-      </>}
       {checked?.kind === 'direct' && !busy && (!amount || !!error) &&
         <TokenArrivals key={wallet.depositAddress} account={account} wallet={wallet} onBusy={setTokenBusy} />}
 
@@ -634,7 +639,9 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
  * Any token at the deposit address, found and moved in one at a time with no taps.
  * A token that cannot be held safely stays where it is, with the reason shown.
  */
-function TokenArrivals({ account, wallet, onBusy }: { account: Account; wallet: Wallet; onBusy: (busy: boolean) => void }) {
+function TokenArrivals({ account, wallet, onBusy, onFinalScan, paused }: {
+  account: Account; wallet: Wallet; onBusy: (busy: boolean) => void; onFinalScan?: (busy: boolean) => void; paused?: boolean
+}) {
   const [tokens, setTokens] = useState<Arrived[]>([])
   const [state, setState] = useState<Record<string, 'moving' | 'done' | string>>({})
   const [paste, setPaste] = useState('')
@@ -643,13 +650,19 @@ function TokenArrivals({ account, wallet, onBusy }: { account: Account; wallet: 
   useEffect(() => {
     let live = true
     const look = () => arrivedTokens(wallet.depositAddress, LISTED.map((t) => t.address)).then((t) => live && setTokens(t)).catch(() => {})
+    if (onFinalScan) {
+      // A USDG refresh can finish while the next token is still moving.
+      onFinalScan(true)
+      void look().finally(() => { if (live) onFinalScan(false) })
+      return () => { live = false }
+    }
     look()
     const id = setInterval(look, 6000)
     return () => ((live = false), clearInterval(id))
-  }, [wallet.depositAddress, nudge])
+  }, [wallet.depositAddress, nudge, onFinalScan])
   useEffect(() => {
     const next = tokens.find((t) => !state[t.address])
-    if (!next || busy.current) return
+    if (paused || !next || busy.current) return
     busy.current = true
     onBusy(true)
     const usdg = IS_MAINNET && next.address === USDG
@@ -670,7 +683,7 @@ function TokenArrivals({ account, wallet, onBusy }: { account: Account; wallet: 
         setState((s) => ({ ...s, [next.address]: usdg ? reason : friendly(e) }))
       })
       .finally(() => { busy.current = false; onBusy(false) })
-  }, [tokens, state, account, onBusy])
+  }, [tokens, state, account, onBusy, paused])
 
   const addPasted = () => {
     const a = paste.trim()
@@ -705,14 +718,14 @@ function TokenArrivals({ account, wallet, onBusy }: { account: Account; wallet: 
           )}
         </div>
       ) : null))}
-      <div className="mt-2 flex items-center gap-2 px-1">
+      {!onFinalScan && <div className="mt-2 flex items-center gap-2 px-1">
         <input value={paste} onChange={(e) => setPaste(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addPasted()} placeholder="Sent a token? Paste its contract address" className="min-w-0 flex-1 bg-transparent py-2 font-mono text-[13px] outline-none placeholder:font-sans placeholder:text-muted-ink" />
         {/^0x[0-9a-fA-F]{40}$/.test(paste.trim()) && (
           <button type="button" onClick={addPasted} className="text-[14px] font-medium text-ink underline decoration-ink/30 underline-offset-4">
             Look
           </button>
         )}
-      </div>
+      </div>}
     </div>
   )
 }

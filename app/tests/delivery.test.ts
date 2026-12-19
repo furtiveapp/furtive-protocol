@@ -189,7 +189,7 @@ test('rejects spoofed ETH events, mismatched final batch, duplicate native calls
   }
 })
 
-test('the direct watcher never sweeps a tagged payment on a used nonce without verified private credit', async t => {
+test('direct ETH detection across the lifetime of tagged payments', async t => {
   // Reuse the real receipt decoder, with only the public RPC boundary stubbed.
   const { createServer } = await import('vite')
   const { resolve } = await import('node:path')
@@ -207,30 +207,118 @@ test('the direct watcher never sweeps a tagged payment on a used nonce without v
   t.after(() => vite.close())
   const { client } = await vite.ssrLoadModule('/src/lib/furtive.ts')
   const { classifyArrival } = await vite.ssrLoadModule('/src/flow/recovery.ts')
-  const toBlock = 30_050n
+  const first = 141_000_000n
+  const head = first + 360_000n
   const payment = ethCall(recipient, native, terms)
-  let earlier = 0n
-  const event = { address: payer, transactionHash: hash, args: payment, removed: false }
+  const event = { address: payer, transactionHash: hash, args: payment, removed: false, blockNumber: head }
+  const ranges: [bigint, bigint][] = []
+  let logs = [event]
+  let latest = native
+  let failingBlock: bigint | undefined
   Object.assign(client, {
-    getBlockNumber: async () => toBlock,
+    getBlockNumber: async () => head,
     getChainId: async () => 4663,
     getBlock: async () => ({ hash: blockHash }),
     getTransactionCount: async () => terms.nonce + 1,
-    getBalance: async (r: { blockNumber: bigint }) => r.blockNumber === toBlock ? native : earlier,
-    getLogs: async (r: { fromBlock: bigint; toBlock: bigint; args: { to: Address } }) => {
-      assert.equal(r.toBlock - r.fromBlock, 29_999n)
-      assert.equal(r.args.to, recipient)
-      return [event]
+    getBalance: async ({ blockNumber }: { blockNumber?: bigint }) => blockNumber === undefined ? latest : native,
+    getLogs: async ({ fromBlock, toBlock, args }: { fromBlock: bigint; toBlock: bigint; args: { to: Address } }) => {
+      assert.ok(fromBlock <= toBlock && toBlock - fromBlock < 30_000n)
+      assert.equal(args.to, recipient)
+      ranges.push([fromBlock, toBlock])
+      if (failingBlock !== undefined && fromBlock <= failingBlock && failingBlock <= toBlock) throw Error('RPC offline')
+      return logs.filter(l => l.blockNumber >= fromBlock && l.blockNumber <= toBlock)
     },
-    getTransactionReceipt: async () => ethReceipt(),
+    getTransactionReceipt: async ({ hash: tx }: { hash: typeof hash }) => {
+      const blockNumber = logs.find(l => l.transactionHash === tx)!.blockNumber
+      const receipt = ethReceipt()
+      return { ...receipt, blockNumber, transactionHash: tx,
+        logs: receipt.logs.map(l => ({ ...l, blockNumber, transactionHash: tx })) }
+    },
   })
+  const full = native - terms.reserve
   const check = (credit: bigint) => classifyArrival(recipient, native, async () => credit)
-  assert.equal(await check(0n), 'flow')
-  assert.equal(await check(native - terms.reserve - 1n), 'flow')
-  assert.equal(await check(native - terms.reserve), 'direct')
-  event.removed = true
-  assert.equal(await check(0n), 'direct')
-  earlier = native
-  assert.equal(await check(0n), 'older')
-  await assert.rejects(classifyArrival(recipient, native + 1n, async () => 0n), /balance changed/)
+
+  await t.test('an old direct balance needs no recent zero balance or manual confirmation', async () => {
+    logs = []
+    assert.equal(await check(0n), 'direct')
+    let next = head
+    for (const [from, to] of ranges.sort((a, b) => Number(b[1] - a[1]))) {
+      assert.equal(to, next)
+      next = from - 1n
+    }
+    assert.equal(next, first - 1n)
+  })
+
+  await t.test('a used nonce alone never clears a tagged payment, including at either chunk boundary', async () => {
+    for (const blockNumber of [head, head - 29_999n, head - 30_000n, first]) {
+      logs = [{ ...event, blockNumber }]
+      assert.equal(await check(0n), 'flow')
+      assert.equal(await check(full - 1n), 'flow')
+      assert.equal(await check(full), 'direct')
+    }
+    logs = [{ ...event, removed: true }, { ...event, args: { ...payment, data: '0x' } }]
+    assert.equal(await check(0n), 'direct')
+  })
+
+  await t.test('a credited recent transfer cannot hide an unresolved older payment', async () => {
+    logs = [event, { ...event, blockNumber: first + 5n, transactionHash: withdrawalKey }]
+    assert.equal(await classifyArrival(recipient, native, async (p: { hash: string }) => p.hash === hash ? full : 0n), 'flow')
+    assert.equal(await check(full), 'direct')
+  })
+
+  await t.test('only a provably unused address can skip older pages, and recent tags still count', async () => {
+    const getBalance = client.getBalance
+    const getTransactionCount = client.getTransactionCount
+    const old = { ...event, blockNumber: first }
+    try {
+      logs = [old]
+      client.getBalance = async (r: { blockNumber?: bigint }) => {
+        if (r.blockNumber === head - 2_048n) throw Error('pruned')
+        return native
+      }
+      assert.equal(await check(0n), 'flow')
+      client.getBalance = async (r: { blockNumber?: bigint }) => r.blockNumber === head - 2_048n ? 0n : native
+      assert.equal(await check(0n), 'flow')
+      client.getTransactionCount = async () => 0
+      logs = [event]
+      ranges.length = 0
+      assert.equal(await check(0n), 'flow')
+      assert.equal(ranges.length, 1)
+      logs = []
+      assert.equal(await check(0n), 'direct')
+      client.getBalance = getBalance
+      logs = [old]
+      assert.equal(await check(0n), 'flow')
+    } finally {
+      client.getBalance = getBalance
+      client.getTransactionCount = getTransactionCount
+    }
+  })
+
+  await t.test('closing the sheet stops the scan before another batch starts', async () => {
+    logs = []
+    ranges.length = 0
+    const controller = new AbortController()
+    const getLogs = client.getLogs
+    client.getLogs = async (r: Parameters<typeof getLogs>[0]) => {
+      controller.abort()
+      return getLogs(r)
+    }
+    try {
+      await assert.rejects(classifyArrival(recipient, native, async () => 0n, controller.signal), { name: 'AbortError' })
+      assert.ok(ranges.length > 0 && ranges.length <= 6)
+    } finally {
+      client.getLogs = getLogs
+    }
+  })
+
+  await t.test('an unreadable range or changed balance cannot release the watcher', async () => {
+    logs = []
+    failingBlock = first + 20_000n
+    await assert.rejects(check(0n), /RPC offline/)
+    failingBlock = undefined
+    await assert.rejects(classifyArrival(recipient, native + 1n, async () => 0n), /balance changed/)
+    latest = native + 1n
+    await assert.rejects(check(0n), /balance changed/)
+  })
 })

@@ -2,7 +2,7 @@ import { DELEGATE_ABI } from '@spicenet-io/spiceflow-core'
 import { relayerService, type AcceptedActionStatus } from '@spicenet-io/spiceflow-ui'
 import { isHash, type Address } from 'viem'
 import { client } from '../lib/furtive'
-import { GAS_RESERVE, USDG } from '../lib/config'
+import { USDG } from '../lib/config'
 import { ethTag, readDelivery, reconcileFunding, type Delivery } from './delivery'
 import type { Review } from './quote'
 
@@ -25,29 +25,50 @@ export function previousFunding(actions: AcceptedActionStatus[], executor: Addre
     id => relayerService.getIntentRecoveryStatus(id, 0, { signal }))
 }
 
-// Before the ordinary Add funds watcher sweeps a new balance, check for a
-// pending Flow payment to this account. The public RPC permits 30k blocks
-// for an indexed recipient across all executors.
+// Robinhood block 141000000 (2026-12-18 08:52 UTC) predates the first
+// Furtive ETH tag. Older direct deposits need no archive node.
+const firstFlowBlock = 141_000_000n
+
 export async function classifyArrival(
-  recipient: Address, balance: bigint, credit: (paid: Delivery) => Promise<bigint>,
-): Promise<'flow' | 'direct' | 'older'> {
-  const toBlock = await client.getBlockNumber({ cacheTime: 0 })
+  recipient: Address, balance: bigint, credit: (paid: Delivery) => Promise<bigint>, signal?: AbortSignal,
+): Promise<'flow' | 'direct'> {
+  signal?.throwIfAborted()
+  const [head, chain] = await Promise.all([client.getBlockNumber({ cacheTime: 0 }), client.getChainId()])
+  if (chain !== 4663 || head < firstFlowBlock) throw Error('Check the Robinhood Chain history.')
   const event = DELEGATE_ABI.find(e => e.type === 'event' && e.name === 'CallExecuted')!
-  const fromBlock = toBlock - 29_999n
-  const [logs, current] = await Promise.all([
-    client.getLogs({ event, args: { to: recipient }, fromBlock, toBlock, strict: true }),
-    client.getBalance({ address: recipient, blockNumber: toBlock }),
+  // A previously empty deposit account with zero nonce has neither kept nor
+  // spent an earlier ETH payout. This shortcut is optional on pruned nodes.
+  const prior = { address: recipient, blockNumber: head - 2_048n }
+  const [current, unused] = await Promise.all([
+    client.getBalance({ address: recipient, blockNumber: head }),
+    Promise.all([client.getBalance(prior), client.getTransactionCount(prior)])
+      .then(([wei, nonce]) => wei === 0n && nonce === 0, () => false),
   ])
   if (current !== balance) throw Error('Deposit balance changed.')
-  const arrivals = logs.filter(l => !l.removed && l.args.data.startsWith(ethTag))
-  for (const l of arrivals.reverse()) {
-    const paid = await verifyDelivery(l.transactionHash, l.address, recipient)
-    // A revert or an unrelated transaction can also consume the nonce.
-    // Only a verified private note allows the ordinary watcher to resume.
-    if (!paid || paid.reserve === undefined || await credit(paid) !== paid.amount - paid.reserve) return 'flow'
+  const start = unused && prior.blockNumber > firstFlowBlock ? prior.blockNumber : firstFlowBlock
+
+  // Recipient-only log filters cover every executor but allow at most 30,000
+  // blocks per query. Batch a few at a time and never skip an unreadable range.
+  let toBlock = head
+  while (toBlock >= start) {
+    signal?.throwIfAborted()
+    const pages = []
+    while (pages.length < 6 && toBlock >= start) {
+      const fromBlock = toBlock - 29_999n < start ? start : toBlock - 29_999n
+      pages.push(client.getLogs({ event, args: { to: recipient }, fromBlock, toBlock, strict: true }))
+      toBlock = fromBlock - 1n
+    }
+    for (const logs of await Promise.all(pages)) {
+      for (const log of logs.reverse()) {
+        if (log.removed || !log.args.data.startsWith(ethTag)) continue
+        signal?.throwIfAborted()
+        const paid = await verifyDelivery(log.transactionHash, log.address, recipient)
+        // A spent nonce or a newer successful payment cannot clear this one.
+        if (!paid || paid.reserve === undefined || await credit(paid) !== paid.amount - paid.reserve) return 'flow'
+      }
+    }
   }
-  // The public node retains balances for fewer blocks than indexed logs.
-  // Only auto-move a recent direct arrival with a known starting balance.
-  const earlier = await client.getBalance({ address: recipient, blockNumber: toBlock - 2048n }).catch(() => undefined)
-  return earlier === undefined || earlier > GAS_RESERVE ? 'older' : 'direct'
+  signal?.throwIfAborted()
+  if (await client.getBalance({ address: recipient }) !== balance) throw Error('Deposit balance changed.')
+  return 'direct'
 }

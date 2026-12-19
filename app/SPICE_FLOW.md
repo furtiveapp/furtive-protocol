@@ -37,11 +37,17 @@ The public React SDK uses `https://tx-submission-api.spicenet.io`. The same-orig
 
 ## Interrupted payments
 
-Reopen **From another chain** with the original email. Recovery uses SDK action history, original steps, relayer status and canonical receipts. An interrupted delivery can resume the vault move without resending the source funds. The direct deposit watcher leaves unresolved Flow payments alone. For an older balance it cannot classify, it asks before treating the ETH as a direct deposit.
+Reopen **From another chain** with the original email. Recovery uses SDK action history, original steps, relayer status and canonical receipts. An interrupted delivery can resume the vault move without resending the source funds.
+
+When **Add funds** opens, the direct deposit watcher checks payments to the deposit address in ranges of up to 30,000 blocks. It scans back to Robinhood block 141,000,000, before Furtive introduced tagged ETH payouts. It can stop earlier if the address had both zero ETH and a zero nonce at the same block. Missing historical balances trigger the full scan.
+
+Direct ETH can move automatically even if the app was closed when it arrived. This includes any available ETH above the gas reserve once all tagged payouts have matching private credit. If tokens arrived alongside ETH, the app waits for the ETH receipt before moving the tokens. An unresolved tagged payment keeps both automatic moves on hold. If a log query fails or the balance changes, use **Recheck deposit**. Do not send again.
 
 If the payout stops, contact **Spicenet support** with the original action ID. Do not send again. If the deposit nonce has already been used and the note cannot be verified, check the original vault transaction before taking further action.
 
 ## Verification status
+
+The following preview checks used the ETH build at `c0ff47a`, before the change to older direct deposits. To retest the change, send ETH directly with the app closed. Reopen **Add funds** after more than 2,048 blocks and verify automatic private credit, including when a token is also waiting. Check separately that a tagged payment without matching credit still blocks both automatic moves.
 
 The funded preview test in Telegram Web on Chrome confirmed native ETH delivery, matching private credit and a return to the edited Buy ticket without a trade. After Spicenet made the Telegram Web origin permanent, opening the Mini App again through the test bot recovered the same Flow wallet and verified the previous deposit through **Add funds → From another chain**. No second transfer was needed.
 
