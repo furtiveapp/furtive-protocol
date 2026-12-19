@@ -45,4 +45,6 @@ If the payout stops, contact **Spicenet support** with the original action ID. D
 
 The funded preview test in Telegram Web on Chrome confirmed native ETH delivery, matching private credit and a return to the edited Buy ticket without a trade. After Spicenet made the Telegram Web origin permanent, opening the Mini App again through the test bot recovered the same Flow wallet and verified the previous deposit through **Add funds → From another chain**. No second transfer was needed.
 
-The test covered the preview bot. The production bot and native Telegram mobile and desktop clients still need verification on this build. Furtive owns the signing regression, merge and deployment.
+In Telegram Desktop on macOS, the preview bot opened the same Mainnet funding form from both **Add funds** and **Buy → Add more ETH**. Email sign-in recovered the same Flow wallet, Furtive deposit address and private credit from the Telegram Web test. The Base ETH picker showed the available balance. This check stopped before signing, funding or trading.
+
+A funded Desktop run, native mobile clients and the production bot remain unverified on this build. Furtive owns the signing regression, merge and deployment.
