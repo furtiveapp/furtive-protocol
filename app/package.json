@@ -8,14 +8,20 @@
     "build": "tsc --noEmit && vite build",
     "preview": "npm run build && wrangler dev",
     "zk": "node scripts/copy-zk.mjs",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npm run build && wrangler deploy",
+    "test:flow": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@fontsource/geist-sans": "5.1.0",
     "@fontsource/instrument-serif": "5.1.0",
     "@noble/hashes": "1.7.1",
+    "@privy-io/react-auth": "3.53.1",
     "@scure/bip39": "1.5.4",
+    "@spicenet-io/spiceflow-core": "0.10.3",
+    "@spicenet-io/spiceflow-ui": "5.0.6",
+    "@tanstack/react-query": "5.90.10",
     "@zk-kit/lean-imt": "2.2.2",
+    "buffer": "6.0.3",
     "circomlibjs": "0.1.7",
     "clsx": "2.1.1",
     "motion": "11.15.0",
@@ -25,7 +31,8 @@
     "react-dom": "18.3.1",
     "snarkjs": "0.7.5",
     "tailwind-merge": "2.6.0",
-    "viem": "2.21.57"
+    "viem": "2.57.17",
+    "wagmi": "3.7.12"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.70.1",
@@ -34,9 +41,20 @@
     "@types/react-dom": "18.3.1",
     "@vitejs/plugin-react": "4.3.4",
     "tailwindcss": "4.1.11",
-    "typescript": "5.6.3",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
     "vite": "^6.1.0",
     "vite-plugin-node-polyfills": "0.23.0",
-    "wrangler": "^4.166.0"
+    "wrangler": "^4.166.0",
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "@tanstack/react-virtual": "3.13.24",
+    "@tanstack/virtual-core": "3.14.0",
+    "ws@8": "8.23.3",
+    "semver@7": "7.8.6",
+    "@reown/appkit-wallet@1.8.19": {
+      "zod": "4.6.7"
+    }
   }
 }
