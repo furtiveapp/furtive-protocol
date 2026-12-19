@@ -1,10 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildSpicenetWithdrawalBatch, UNIV4_ROBINHOOD_CONFIG, type Asset, type UseSpiceSupplyResult } from '@spicenet-io/spiceflow-ui'
+import { buildLiquidityVenues, buildSpicenetWithdrawalBatch, UNIV4_ROBINHOOD_CONFIG, type Asset, type UseSpiceSupplyResult } from '@spicenet-io/spiceflow-ui'
 import { getEscrowContractAddress, getTokenBySymbol, SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT, type Call } from '@spicenet-io/spiceflow-core'
 import { concatHex, encodeAbiParameters, encodeFunctionData, erc20Abi, pad, parseAbi, parseAbiParameters, toHex, zeroAddress, type Address, type Hex } from 'viem'
 import { ethCall } from '../src/flow/delivery'
-import { checkMarket, currentPosition, deliveryCall, parseBudget, readPlan } from '../src/flow/markets'
+import { checkMarket, currentPosition, deliveryCall, liquidityVenues, parseBudget, readPlan } from '../src/flow/markets'
+
+test('Ethereum funding uses Uniswap v3 without re-adding Metric or changing other networks', () => {
+  const defaults = buildLiquidityVenues()
+  const configured = buildLiquidityVenues(liquidityVenues)
+  for (const side of ['input', 'output'] as const) {
+    const venues = configured[side]
+    assert.deepEqual(venues.filter(v => v.chainIds.includes(1)).map(v => v.name), ['Uniswap v3'])
+    const other = (list: typeof venues) => list.filter(v => !v.chainIds.includes(1)).map(v => [v.name, v.chainIds])
+    assert.deepEqual(other(venues), other(defaults[side]))
+  }
+})
 
 const executor = '0x0000000000000000000000000000000000006a7f'
 const recipient = '0xabcd123400000000000000000000000000007777'

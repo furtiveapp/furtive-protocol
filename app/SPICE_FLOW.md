@@ -26,6 +26,8 @@ Rebuild after changing settings. For local wallet review use `http://localhost:5
 
 The public React SDK uses `https://tx-submission-api.spicenet.io`. The same-origin `GET /api/flow-markets` handler reads the Robinhood USDG mapping and escrow balances from `https://explorer.spicenet.io/_rollup/modules/settlements/`. Explorer does not allow cross-origin browser reads. The handler accepts no parameters, forwards no user headers and returns uncached data. The app checks the mapping, decimals and available liquidity before confirmation. A missing or inconsistent read blocks funding.
 
+For Ethereum source swaps, the preview and wallet use Uniswap v3. The app excludes Metric on Ethereum because its WETH/USDC pool returned a quote that reverted during execution simulation. Other chains keep the SDK defaults. Direct USDC funding needs no source swap.
+
 ## What to verify
 
 1. On testnet or without confirmed mainnet eligibility, the cross-chain choice stays hidden. On mainnet, compare the full deposit address under both funding choices.
@@ -57,6 +59,8 @@ In Telegram Desktop on macOS, the preview bot opened the same Mainnet funding fo
 
 On the later `f6a9b65` preview, one Telegram Desktop request spent 0.0000435 Base ETH. The payout delivered 0.000022909734885359 ETH. The automatic vault step stopped. After confirming that the original nonce was unused and no deposit was pending, one tap on **Move** credited the quoted 0.000001909734885359 ETH privately.
 
-For the updated preview, select Base ETH before topping up the Flow wallet. Confirm that the new balance becomes usable without reselecting the token. Wait for a verified quote with a positive private amount. The gas reserve can exceed the payout on very small routes. Verify that one funding request produces one matching private note without a manual move. For a separate direct ETH deposit, compare the fee shown with gas used times effective gas price on its receipt.
+On `ace0169`, Telegram Desktop picked up a 0.00012 ETH top-up on Ethereum. The funding request stopped during source simulation. No source swap, escrow transfer, Robinhood payout or new cross-chain credit occurred. A separate automatic deposit of existing ETH succeeded. The updated route passed read-only simulation of all five Ethereum calls at the failure block and at the chain tip.
+
+For the retest, wait for the original action to reconcile. Reuse the existing Flow balance and review a fresh quote, including fees and credit after the gas reserve. Verify that one funding request produces one matching private note without a manual move.
 
 The updated automatic path still needs a funded Desktop retest. Native mobile clients and the production bot remain unverified. Furtive owns the signing regression, merge and deployment.

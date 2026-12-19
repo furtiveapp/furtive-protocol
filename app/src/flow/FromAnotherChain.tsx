@@ -8,6 +8,7 @@ import { isAddressEqual, type Address, type Chain } from 'viem'
 import { Button } from '@/components/ui'
 import { short } from '@/lib/format'
 import { api, networks, previewExecutor, rpcOverrides } from './quote'
+import { liquidityVenues } from './markets'
 import { Funding, type Host, type CustomToken } from './Funding'
 
 // Loaded only on the cross-chain tab. Privy's authorization encoding uses Buffer.
@@ -100,7 +101,8 @@ export default function FromAnotherChain(props: Host) {
   const addToken = (token: CustomToken) => setTokens([token])
   const content = (
     <SpiceFlowProvider provider="privy" network="mainnet" mode="7702" nativeChainId={4663}
-      apiUrl={api} appName="Furtive" supportedChainIds={ids} rpcOverrides={rpcOverrides} additionalSourceTokens={tokens}>
+      apiUrl={api} appName="Furtive" supportedChainIds={ids} rpcOverrides={rpcOverrides}
+      liquidityVenues={liquidityVenues} additionalSourceTokens={tokens}>
       {preview ? <Funding {...props} executor={previewExecutor} preview addToken={addToken} /> :
         <Wallet {...props} addToken={addToken} />}
     </SpiceFlowProvider>

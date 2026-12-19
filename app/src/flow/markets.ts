@@ -7,6 +7,13 @@ import { decodeAbiParameters, decodeFunctionData, encodeFunctionData, erc20Abi, 
 
 import { ethCall, type VaultTerms } from './delivery'
 
+// Metric's Ethereum WETH/USDC pool can quote even when its price provider
+// reverts at execution. Keep Uniswap v3 on Ethereum and all other chains intact.
+export const liquidityVenues = {
+  includeDefaults: false,
+  venues: DEFAULT_LIQUIDITY_VENUES.filter(v => v.chainId !== 1 || v.protocol !== 'metric'),
+}
+
 type Token = Pick<Asset, 'chainId' | 'address' | 'decimals'>
 const tokenKey = (token: Token) => 'evm:' + token.chainId + ':' + token.address.toLowerCase()
 
@@ -86,7 +93,7 @@ const routerAbi = parseAbi(['function execute(bytes commands, bytes[] inputs, ui
 const sushiAbi = parseAbi(['function exactInputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable'])
 const metricAbi = parseAbi(['function exactInput((address[] tokens, address[] pools, bytes[] extensionDatas, uint256 zeroForOneBitMap, uint128 amountIn, uint128 amountOutMinimum, address recipient, uint256 deadline) params) payable'])
 const weth = getChainMeta(4663)?.wrappedNativeTokenAddress
-const v3Venues = DEFAULT_LIQUIDITY_VENUES.filter(v => v.protocol === 'uniswap-v3').filter(v => v.chainId === 4663)
+const v3Venues = liquidityVenues.venues.filter(v => v.protocol === 'uniswap-v3').filter(v => v.chainId === 4663)
 const sameCall = (a: Call, b: Call) => a.value === b.value && isAddressEqual(a.to, b.to) && a.data === b.data
 
 // Robinhood's v4 USDG/ETH route is a hookless exact-input swap, followed

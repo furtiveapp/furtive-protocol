@@ -8,7 +8,7 @@ import { createPublicClient, http, isAddressEqual, zeroAddress, type Address } f
 import { estimateL1Fee } from 'viem/op-stack'
 import { base } from 'viem/chains'
 import { CHAIN, USDG, VAULT } from '../lib/config'
-import { checkLiquidity, currentPosition, deliveryCall, parseBudget, readPlan } from './markets'
+import { checkLiquidity, currentPosition, deliveryCall, liquidityVenues, parseBudget, readPlan } from './markets'
 import { ethCall, type VaultTerms } from './delivery'
 import { rpcOverrides as publicRpc } from './rpc'
 
@@ -39,7 +39,7 @@ export const previewSources = networks.filter(n => n.id !== usdg.chainId).flatMa
     ...token, chainId: id, owner: previewExecutor, location: 'embedded', _source: 'wallet',
     isNative: isNativeToken(token.address), balance: 1_000_000n * 10n ** BigInt(token.decimals),
     balanceFormatted: 1_000_000, balanceUsd: 0,
-  })).filter(a => assetCapability(a, 'spend-source', { rpcOverrides, isWhitelistGateActive: false }, nativeEth).eligible)
+  })).filter(a => assetCapability(a, 'spend-source', { rpcOverrides, liquidityVenues, isWhitelistGateActive: false }, nativeEth).eligible)
 })
 
 type Plan = ReturnType<typeof readPlan>
