@@ -2,7 +2,6 @@ import { Component, lazy, Suspense, useCallback, useRef, useEffect, useMemo, use
 import { furtiveStats, type FurtiveStats } from '@/lib/furtive-token'
 import { AnimatePresence, motion } from 'motion/react'
 import qrcode from 'qrcode-generator'
-import { formatEther } from 'viem'
 import type { Account } from '@sdk/wallet.mjs'
 import { Action, Button, Check, Icon, Peeker, Screen, Sheet, Spinner, Ticker, ease, spring, cn } from '@/components/ui'
 import { CHAIN, GAS_RESERVE, IS_MAINNET, LISTED, PREVIOUS_VAULT, RELAYER_URL, USDG, explorerTx } from '@/lib/config'
@@ -538,7 +537,7 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
         </p>
         {moved && (
           <p className="mt-2 text-[14px] text-muted">
-            {formatEther(moved.amount)} ETH is now private.{moved.fee !== undefined && <> The network fee was {formatEther(moved.fee)} ETH.</>}
+            {eth(moved.amount)} ETH is now private.{moved.fee !== undefined && <> The network fee was {eth(moved.fee)} ETH.</>}
           </p>
         )}
         {flowEnabled && <TokenArrivals key={recipient} account={account} wallet={wallet}
