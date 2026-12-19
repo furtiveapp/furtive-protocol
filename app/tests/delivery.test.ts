@@ -212,6 +212,7 @@ test('direct ETH detection across the lifetime of tagged payments', async t => {
   const payment = ethCall(recipient, native, terms)
   const event = { address: payer, transactionHash: hash, args: payment, removed: false, blockNumber: head }
   const ranges: [bigint, bigint][] = []
+  let expectedRecipient: Address = recipient
   let logs = [event]
   let latest = native
   let failingBlock: bigint | undefined
@@ -223,7 +224,7 @@ test('direct ETH detection across the lifetime of tagged payments', async t => {
     getBalance: async ({ blockNumber }: { blockNumber?: bigint }) => blockNumber === undefined ? latest : native,
     getLogs: async ({ fromBlock, toBlock, args }: { fromBlock: bigint; toBlock: bigint; args: { to: Address } }) => {
       assert.ok(fromBlock <= toBlock && toBlock - fromBlock < 30_000n)
-      assert.equal(args.to, recipient)
+      assert.equal(args.to, expectedRecipient)
       ranges.push([fromBlock, toBlock])
       if (failingBlock !== undefined && fromBlock <= failingBlock && failingBlock <= toBlock) throw Error('RPC offline')
       return logs.filter(l => l.blockNumber >= fromBlock && l.blockNumber <= toBlock)
@@ -310,6 +311,119 @@ test('direct ETH detection across the lifetime of tagged payments', async t => {
     } finally {
       client.getLogs = getLogs
     }
+  })
+
+  await t.test('the local scan cursor only skips finalized, tag-free history', async t => {
+    const storage = new Map<string, string>()
+    const original = globalThis.localStorage
+    const { getBlock, getBlockNumber } = client
+    const cache = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    }
+    Object.defineProperty(globalThis, 'localStorage', { value: cache, configurable: true })
+    t.after(() => {
+      Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true })
+      Object.assign(client, { getBlock, getBlockNumber })
+      latest = native
+      failingBlock = undefined
+    })
+    let tip = head
+    let finalized = head - 5_000n
+    let canonical = blockHash
+    client.getBlockNumber = async () => tip
+    client.getBlock = async ({ blockNumber, blockTag }: { blockNumber?: bigint; blockTag?: string }) => {
+      if (blockTag === 'finalized') return { number: finalized, hash: canonical }
+      return { number: blockNumber, hash: blockNumber === first + 1n ? blockHash : canonical }
+    }
+    const scan = (address: Address = recipient, credit = 0n) => {
+      ranges.length = 0
+      return classifyArrival(address, native, async () => credit)
+    }
+
+    await t.test('repeat checks start after the last finalized block and re-read the live tail', async () => {
+      logs = []
+      assert.equal(await scan(), 'direct')
+      assert.equal(ranges.length, 13)
+      tip += 50n
+      finalized += 50n
+      assert.equal(await scan(), 'direct')
+      assert.deepEqual(ranges, [[head - 4_999n, tip]])
+      assert.equal(await scan(), 'direct')
+      assert.deepEqual(ranges, [[finalized + 1n, tip]])
+      logs = [{ ...event, blockNumber: finalized + 1n }]
+      assert.equal(await scan(), 'flow')
+      logs = []
+      expectedRecipient = other
+      try {
+        assert.equal(await scan(other), 'direct')
+      } finally {
+        expectedRecipient = recipient
+      }
+      assert.equal(ranges.length, 13)
+      assert.equal(storage.size, 2)
+    })
+
+    await t.test('a credited tag is never cached as empty and does not force a full rescan', async () => {
+      storage.clear()
+      logs = [{ ...event, blockNumber: first + 1n }]
+      assert.equal(await scan(recipient, full), 'direct')
+      assert.equal(await scan(), 'flow')
+      assert.ok(ranges.some(([a, b]) => a <= first + 1n && first + 1n <= b))
+      assert.ok(ranges.length < 13)
+      assert.ok(![...storage.values()].join('').includes(hash))
+    })
+
+    await t.test('incomplete, aborted, stale or unresolved scans never advance the cursor', async () => {
+      storage.clear()
+      logs = []
+      await scan()
+      const before = [...storage]
+      const next = finalized + 1n
+      finalized += 100n
+      failingBlock = next
+      await assert.rejects(scan(), /RPC offline/)
+      failingBlock = undefined
+      latest = native + 1n
+      await assert.rejects(scan(), /balance changed/)
+      latest = native
+      const controller = new AbortController()
+      logs = [{ ...event, blockNumber: next }]
+      await assert.rejects(classifyArrival(recipient, native, async () => {
+        controller.abort()
+        return full
+      }, controller.signal), { name: 'AbortError' })
+      assert.equal(await scan(), 'flow')
+      assert.deepEqual([...storage], before)
+    })
+
+    await t.test('a changed block hash, bad storage or missing finality falls back to ordinary scanning', async () => {
+      logs = []
+      canonical = pad('0x03')
+      await scan()
+      assert.equal(ranges.length, 13)
+      const key = [...storage.keys()][0]
+      const valid = JSON.parse(storage.get(key)!)
+      for (const bad of [
+        'not JSON',
+        JSON.stringify({ ...valid, block: Number(finalized + 1n) }),
+        JSON.stringify({ ...valid, ranges: [[Number(first), valid.block + 1]] }),
+        JSON.stringify({ ...valid, ranges: [[Number(first), valid.block, 1]] }),
+      ]) {
+        storage.set(key, bad)
+        assert.equal(await scan(), 'direct')
+        assert.equal(ranges.length, 13)
+      }
+      const saved = storage.get(key)
+      client.getBlock = async () => { throw Error('no finalized tag') }
+      assert.equal(await scan(), 'direct')
+      assert.equal(ranges.length, 13)
+      assert.equal(storage.get(key), saved)
+      client.getBlock = async () => ({ number: finalized, hash: canonical })
+      Object.assign(cache, { getItem() { throw Error('blocked') }, setItem() { throw Error('blocked') } })
+      assert.equal(await scan(), 'direct')
+      assert.equal(ranges.length, 13)
+    })
   })
 
   await t.test('an unreadable range or changed balance cannot release the watcher', async () => {

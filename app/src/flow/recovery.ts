@@ -1,8 +1,8 @@
 import { DELEGATE_ABI } from '@spicenet-io/spiceflow-core'
 import { relayerService, type AcceptedActionStatus } from '@spicenet-io/spiceflow-ui'
-import { isHash, type Address } from 'viem'
+import { isHash, type Address, type Hash } from 'viem'
 import { client } from '../lib/furtive'
-import { USDG } from '../lib/config'
+import { storeKey, USDG } from '../lib/config'
 import { ethTag, readDelivery, reconcileFunding, type Delivery } from './delivery'
 import type { Review } from './quote'
 
@@ -29,6 +29,47 @@ export function previousFunding(actions: AcceptedActionStatus[], executor: Addre
 // Furtive ETH tag. Older direct deposits need no archive node.
 const firstFlowBlock = 141_000_000n
 
+type Range = [from: bigint, to: bigint]
+type FinalBlock = { number: bigint; hash: Hash }
+
+// Normally this is one continuous range. Leave gaps at pages with tagged
+// payments so their receipts and private credit are always checked again.
+async function loadClearRanges(key: string, finalized: FinalBlock): Promise<Range[]> {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return []
+    const { block, hash, ranges } = JSON.parse(raw)
+    if (!Number.isSafeInteger(block) || block < firstFlowBlock || block > finalized.number ||
+        !isHash(hash) || !Array.isArray(ranges)) return []
+    const clear: Range[] = []
+    let previous = firstFlowBlock - 1n
+    for (const range of ranges) {
+      if (!Array.isArray(range) || range.length !== 2) return []
+      const [from, to] = range
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
+          from <= previous || from > to || to > block) return []
+      clear.push([BigInt(from), BigInt(to)])
+      previous = BigInt(to)
+    }
+    const anchor = BigInt(block) === finalized.number ? finalized : await client.getBlock({ blockNumber: BigInt(block) })
+    return anchor.number === BigInt(block) && anchor.hash === hash ? clear : []
+  } catch {
+    return [] // Storage and old block headers are optional.
+  }
+}
+
+function saveClearRanges(key: string, finalized: FinalBlock, ranges: Range[]) {
+  const merged: [number, number][] = []
+  for (const [from, to] of ranges.sort((a, b) => Number(a[0] - b[0]))) {
+    const last = merged.at(-1)
+    if (last && last[1] + 1 === Number(from)) last[1] = Number(to)
+    else merged.push([Number(from), Number(to)])
+  }
+  try {
+    localStorage.setItem(key, JSON.stringify({ block: Number(finalized.number), hash: finalized.hash, ranges: merged }))
+  } catch { /* A blocked or full store only costs another scan. */ }
+}
+
 export async function classifyArrival(
   recipient: Address, balance: bigint, credit: (paid: Delivery) => Promise<bigint>, signal?: AbortSignal,
 ): Promise<'flow' | 'direct'> {
@@ -39,13 +80,19 @@ export async function classifyArrival(
   // A previously empty deposit account with zero nonce has neither kept nor
   // spent an earlier ETH payout. This shortcut is optional on pruned nodes.
   const prior = { address: recipient, blockNumber: head - 2_048n }
-  const [current, unused] = await Promise.all([
+  const [current, unused, block] = await Promise.all([
     client.getBalance({ address: recipient, blockNumber: head }),
     Promise.all([client.getBalance(prior), client.getTransactionCount(prior)])
       .then(([wei, nonce]) => wei === 0n && nonce === 0, () => false),
+    client.getBlock({ blockTag: 'finalized' }).catch(() => null),
   ])
   if (current !== balance) throw Error('Deposit balance changed.')
   const start = unused && prior.blockNumber > firstFlowBlock ? prior.blockNumber : firstFlowBlock
+  const finalized = block && block.number >= firstFlowBlock && block.number <= head && isHash(block.hash) ? block : null
+  const key = storeKey(`furtive.flow-clear.v1.${chain}.${ethTag}.${recipient.toLowerCase()}`)
+  const cached = finalized ? await loadClearRanges(key, finalized) : []
+  const clear = [...cached]
+  const saved = clear.length
 
   // Recipient-only log filters cover every executor but allow at most 30,000
   // blocks per query. Batch a few at a time and never skip an unreadable range.
@@ -54,8 +101,20 @@ export async function classifyArrival(
     signal?.throwIfAborted()
     const pages = []
     while (pages.length < 6 && toBlock >= start) {
-      const fromBlock = toBlock - 29_999n < start ? start : toBlock - 29_999n
-      pages.push(client.getLogs({ event, args: { to: recipient }, fromBlock, toBlock, strict: true }))
+      const known = cached.at(-1)
+      if (known && toBlock === known[1]) {
+        toBlock = known[0] - 1n
+        cached.pop()
+        continue
+      }
+      const floor = known && known[1] >= start ? known[1] + 1n : start
+      const fromBlock = toBlock - 29_999n < floor ? floor : toBlock - 29_999n
+      const end = toBlock
+      pages.push(client.getLogs({ event, args: { to: recipient }, fromBlock, toBlock, strict: true }).then(logs => {
+        if (finalized && fromBlock <= finalized.number && !logs.some(l => l.removed || l.args.data.startsWith(ethTag)))
+          clear.push([fromBlock, end < finalized.number ? end : finalized.number])
+        return logs
+      }))
       toBlock = fromBlock - 1n
     }
     for (const logs of await Promise.all(pages)) {
@@ -70,5 +129,7 @@ export async function classifyArrival(
   }
   signal?.throwIfAborted()
   if (await client.getBalance({ address: recipient }) !== balance) throw Error('Deposit balance changed.')
+  signal?.throwIfAborted()
+  if (finalized && clear.length > saved) saveClearRanges(key, finalized, clear)
   return 'direct'
 }

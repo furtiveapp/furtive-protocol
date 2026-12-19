@@ -39,7 +39,9 @@ The public React SDK uses `https://tx-submission-api.spicenet.io`. The same-orig
 
 Reopen **From another chain** with the original email. Recovery uses SDK action history, original steps, relayer status and canonical receipts. An interrupted delivery can resume the vault move without resending the source funds.
 
-When **Add funds** opens, the direct deposit watcher checks payments to the deposit address in ranges of up to 30,000 blocks. It scans back to Robinhood block 141,000,000, before Furtive introduced tagged ETH payouts. It can stop earlier if the address had both zero ETH and a zero nonce at the same block. Missing historical balances trigger the full scan.
+When **Add funds** opens, the direct deposit watcher checks payments to the deposit address in ranges of up to 30,000 blocks. It scans back to Robinhood block 141,000,000, before Furtive introduced tagged ETH payouts. It can stop earlier if the address had both zero ETH and a zero nonce at the same block.
+
+After a successful check, the browser remembers finalized ranges without a Flow tag for this network and deposit address. Subsequent checks verify the saved block hash and skip those ranges. Blocks after finality and any range containing a tagged payment are checked again. A missing or invalid cache, unavailable local storage or missing finality data falls back to the ordinary scan. The cache contains only block ranges and a finalized block reference. It never serves as proof of private credit.
 
 Direct ETH can move automatically even if the app was closed when it arrived. This includes any available ETH above the gas reserve once all tagged payouts have matching private credit. If tokens arrived alongside ETH, the app waits for the ETH receipt before moving the tokens. An unresolved tagged payment keeps both automatic moves on hold. If a log query fails or the balance changes, use **Recheck deposit**. Do not send again.
 
