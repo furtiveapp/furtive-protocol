@@ -1,16 +1,22 @@
 import { DELEGATE_ABI } from '@spicenet-io/spiceflow-core'
 import { relayerService, type AcceptedActionStatus } from '@spicenet-io/spiceflow-ui'
 import { isHash, type Address, type Hash } from 'viem'
-import { client } from '../lib/furtive'
+import { client, retryEthRead } from '../lib/furtive'
 import { storeKey, USDG } from '../lib/config'
 import { ethTag, readDelivery, reconcileFunding, type Delivery } from './delivery'
 import type { Review } from './quote'
 
 export async function verifyDelivery(tx: string, executor: Address, recipient: Address, review?: Review) {
-  if (!isHash(tx) || await client.getChainId() !== 4663) throw Error('Check the Robinhood Chain receipt.')
-  const receipt = await client.getTransactionReceipt({ hash: tx })
-  const block = await client.getBlock({ blockNumber: receipt.blockNumber })
-  if (block.hash !== receipt.blockHash) throw Error('Waiting for the original payout block.')
+  if (!isHash(tx)) throw Error('Check the Robinhood Chain receipt.')
+  const read = async () => {
+    if (await client.getChainId() !== 4663) throw Error('Check the Robinhood Chain receipt.')
+    const receipt = await client.getTransactionReceipt({ hash: tx })
+    const block = await client.getBlock({ blockNumber: receipt.blockNumber })
+    if (block.hash !== receipt.blockHash) throw Error('Waiting for the original payout block.')
+    return receipt
+  }
+  // Only a newly accepted payout may be ahead of the RPC serving this read.
+  const receipt = review ? await retryEthRead(read) : await read()
   const paid = readDelivery(receipt, tx, USDG, executor, recipient, review)
   // A confirmed legacy USDG payout must not trigger an ETH vault move.
   return paid?.reserve !== undefined ? paid : null

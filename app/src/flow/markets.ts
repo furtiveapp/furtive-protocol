@@ -2,7 +2,7 @@ import {
   type Call, getChainMeta, getEscrowContractAddress, isNativeToken, spicenetAbi, uniV3SwapRouterAbi,
   SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT,
 } from '@spicenet-io/spiceflow-core'
-import { DEFAULT_LIQUIDITY_VENUES, METRIC_CONFIG, UNIV4_ROBINHOOD_CONFIG, type Asset, type UseSpiceSupplyResult } from '@spicenet-io/spiceflow-ui'
+import { assetPositionId, DEFAULT_LIQUIDITY_VENUES, METRIC_CONFIG, UNIV4_ROBINHOOD_CONFIG, type Asset, type UseSpiceSupplyResult } from '@spicenet-io/spiceflow-ui'
 import { decodeAbiParameters, decodeFunctionData, encodeFunctionData, erc20Abi, isAddressEqual, parseAbi, parseAbiParameters, parseUnits, zeroAddress, type Address } from 'viem'
 
 import { ethCall, type VaultTerms } from './delivery'
@@ -49,6 +49,12 @@ export async function checkLiquidity(pivot: Token, destination: Token, gross: bi
   if (!result.ok) throw Error('Unable to check available USDG.')
   const { config, liquidity } = await result.json()
   checkMarket(config, liquidity, pivot, destination, gross)
+}
+
+export function currentPosition(source: Asset, sources: Asset[]) {
+  return sources.find(a => assetPositionId(a) === assetPositionId(source) &&
+    a.owner && source.owner && isAddressEqual(a.owner, source.owner) && isAddressEqual(a.address, source.address) &&
+    a.location === source.location && a.chainId === source.chainId && a.decimals === source.decimals && a.isNative === source.isNative)
 }
 
 export function parseBudget(amount: string, decimals: number) {

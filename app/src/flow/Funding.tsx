@@ -14,7 +14,7 @@ import { fundingHistoryKey, type Delivery } from './delivery'
 export type Host = {
   recipient: Address
   eligible: () => Promise<boolean>
-  move: (paid: Delivery) => Promise<void>
+  move: (paid: Delivery, signal: AbortSignal) => Promise<void>
   credit: (paid: Delivery) => Promise<bigint>
   onBusy: (busy: boolean) => void
   onDone: () => void
@@ -63,14 +63,17 @@ export function Funding({ recipient, executor, eligible, credit, move, onBusy, o
   const [amount, setAmount] = useState(preview ? '25' : '')
   const [contract, setContract] = useState('')
   const [paid, setPaid] = useState<Delivery>()
-  const moving = useRef(false)
+  const moving = useRef<AbortController>()
   const attempted = useRef<string>()
   const [vaultError, setVaultError] = useState('')
   const [depositing, setDepositing] = useState(false)
   const consent = useRef<Review>()
   const rechecked = useRef<string>()
   const mounted = useRef(false)
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; moving.current?.abort() }
+  }, [])
   const capacity = useQuery({
     queryKey: ['eth-capacity', recipient], queryFn: () => readEthCapacity(recipient),
     refetchInterval: 20_000,
@@ -87,7 +90,7 @@ export function Funding({ recipient, executor, eligible, credit, move, onBusy, o
   })
   const delivery = paid ?? previous.data?.paid
   const privateCredit = useQuery({
-    queryKey: ['credit', recipient, delivery?.hash], enabled: !!delivery,
+    queryKey: ['credit', recipient, delivery?.hash], enabled: !!delivery && !depositing,
     queryFn: () => credit(delivery!),
     refetchInterval: q => delivery && q.state.data === privateAmount(delivery) ? false : 8000,
     staleTime: Infinity,
@@ -98,17 +101,17 @@ export function Funding({ recipient, executor, eligible, credit, move, onBusy, o
   // the sheet checks the original note. A manual retry cannot resend funding.
   async function deposit(payment: Delivery) {
     if (moving.current || !mounted.current) return
-    moving.current = true
+    moving.current = new AbortController()
     attempted.current = payment.hash
     setDepositing(true)
     setVaultError('')
     try {
-      if (await credit(payment) === 0n && mounted.current) await move(payment)
+      await move(payment, moving.current.signal)
     } catch (err) {
       const message = err instanceof Error && err.message.length < 140 ? err.message : 'Check your private balance before retrying.'
       setVaultError(message)
     } finally {
-      moving.current = false
+      moving.current = undefined
       setDepositing(false)
       void capacity.refetch()
       if (delivery) void privateCredit.refetch()
@@ -118,7 +121,7 @@ export function Funding({ recipient, executor, eligible, credit, move, onBusy, o
   const held = checking || (!!previous.data && !previous.data.paid) || (!!delivery && !credited)
   const room = !capacity.error && capacity.data
   const available = room ? room.available : 0n
-  const { flow, review, error, sources } = useFundingQuote({
+  const { flow, review, error, sources, selected } = useFundingQuote({
     source, amount, executor, recipient, preview, terms: room || undefined, submitDisabled: held || !available,
     async beforeSubmit(plan) {
       const [allowed, actions] = await Promise.all([
@@ -152,9 +155,12 @@ export function Funding({ recipient, executor, eligible, credit, move, onBusy, o
     }
   }, [credited, paid, status.finalizationError, status.finalizing])
   const options = sources.filter(a => a.chainId === chain)
-  const selected = source && options.find(a => assetPositionId(a) === assetPositionId(source))
   const active = status.isExecuting || status.finalizing || status.pending || !!status.submissionStatus ||
     !!status.actionId || !!status.txHash || !!status.finalizationError
+  // The SDK caps spending by both its live inventory and the selected balance.
+  useEffect(() => {
+    if (!active && selected && selected.balance !== source?.balance) select(selected)
+  }, [active, selected, source])
   const locked = depositing || !!status.isExecuting || !!status.finalizing || !!status.pending || !!status.submissionStatus
   useEffect(() => {
     onBusy(locked)

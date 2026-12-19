@@ -4,7 +4,7 @@ import { buildSpicenetWithdrawalBatch, UNIV4_ROBINHOOD_CONFIG, type Asset, type 
 import { getEscrowContractAddress, getTokenBySymbol, SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT, type Call } from '@spicenet-io/spiceflow-core'
 import { concatHex, encodeAbiParameters, encodeFunctionData, erc20Abi, pad, parseAbi, parseAbiParameters, toHex, zeroAddress, type Address, type Hex } from 'viem'
 import { ethCall } from '../src/flow/delivery'
-import { checkMarket, deliveryCall, parseBudget, readPlan } from '../src/flow/markets'
+import { checkMarket, currentPosition, deliveryCall, parseBudget, readPlan } from '../src/flow/markets'
 
 const executor = '0x0000000000000000000000000000000000006a7f'
 const recipient = '0xabcd123400000000000000000000000000007777'
@@ -70,6 +70,18 @@ function wrappedCalls(venue: 'v3' | 'sushi' | 'metric'): Call[] {
     { to: weth, value: 0n, data: concatHex(['0x2e1a7d4d', toHex(net, { size: 32 })]) },
   ]
 }
+
+test('follow top-ups and balance drops only for the original wallet position', () => {
+  const selection = { ...source, positionId: 'base-eth', address: native, isNative: true, symbol: 'ETH', decimals: 18, balance: 4_000_000_000_000n }
+  const funded = { ...selection, balance: 43_500_000_000_000n }
+  assert.equal(currentPosition(selection, [funded]), funded)
+  assert.equal(currentPosition(funded, [selection]), selection)
+  assert.equal(currentPosition(selection, []), undefined)
+  for (const other of [{ owner: recipient }, { address: source.address }, { location: 'external' as const },
+    { chainId: 1 }, { decimals: 6 }, { isNative: false }]) {
+    assert.equal(currentPosition(selection, [{ ...funded, ...other }]), undefined)
+  }
+})
 
 test('rejects input precision loss or non-decimal budgets before estimating', () => {
   assert.equal(parseBudget('25.000000', 6), 25_000_000n)

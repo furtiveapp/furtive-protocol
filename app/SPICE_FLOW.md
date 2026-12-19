@@ -55,4 +55,8 @@ The funded preview test in Telegram Web on Chrome confirmed native ETH delivery,
 
 In Telegram Desktop on macOS, the preview bot opened the same Mainnet funding form from both **Add funds** and **Buy → Add more ETH**. Email sign-in recovered the same Flow wallet, Furtive deposit address and private credit from the Telegram Web test. The Base ETH picker showed the available balance. This check stopped before signing, funding or trading.
 
-A funded Desktop run, native mobile clients and the production bot remain unverified on this build. Furtive owns the signing regression, merge and deployment.
+On the later `f6a9b65` preview, one Telegram Desktop request spent 0.0000435 Base ETH. The payout delivered 0.000022909734885359 ETH. The automatic vault step stopped. After confirming that the original nonce was unused and no deposit was pending, one tap on **Move** credited the quoted 0.000001909734885359 ETH privately.
+
+For the updated preview, select Base ETH before topping up the Flow wallet. Confirm that the new balance becomes usable without reselecting the token. Wait for a verified quote with a positive private amount. The gas reserve can exceed the payout on very small routes. Verify that one funding request produces one matching private note without a manual move. For a separate direct ETH deposit, compare the fee shown with gas used times effective gas price on its receipt.
+
+The updated automatic path still needs a funded Desktop retest. Native mobile clients and the production bot remain unverified. Furtive owns the signing regression, merge and deployment.

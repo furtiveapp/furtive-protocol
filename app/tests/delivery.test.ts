@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { getEscrowContractAddress, SPICE_GAS_FEE_RECIPIENT, SPICE_PLATFORM_FEE_RECIPIENT } from '@spicenet-io/spiceflow-core'
 import { type AcceptedActionStatus } from '@spicenet-io/spiceflow-ui'
-import { encodeAbiParameters, keccak256, pad, parseAbiParameters, toHex, type Address, type TransactionReceipt } from 'viem'
+import { encodeAbiParameters, keccak256, pad, parseAbiParameters, toHex, TransactionReceiptNotFoundError, type Address, type TransactionReceipt } from 'viem'
 import { ethCall, fundingHistoryKey, originalPayout, readDelivery, reconcileFunding, unfundedCancellation } from '../src/flow/delivery'
 
 const token = '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168'
@@ -201,12 +201,12 @@ test('direct ETH detection across the lifetime of tagged payments', async t => {
       alias: { '@sdk': resolve('../sdk/src') },
       dedupe: ['viem', 'poseidon-lite', '@zk-kit/lean-imt', '@scure/bip39', '@noble/hashes'],
     },
-    server: { middlewareMode: true, hmr: false, watch: null, fs: { allow: [resolve('..')] } },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null, fs: { allow: [resolve('..')] } },
     optimizeDeps: { noDiscovery: true },
   })
   t.after(() => vite.close())
   const { client } = await vite.ssrLoadModule('/src/lib/furtive.ts')
-  const { classifyArrival } = await vite.ssrLoadModule('/src/flow/recovery.ts')
+  const { classifyArrival, verifyDelivery } = await vite.ssrLoadModule('/src/flow/recovery.ts')
   const first = 141_000_000n
   const head = first + 360_000n
   const payment = ethCall(recipient, native, terms)
@@ -238,6 +238,22 @@ test('direct ETH detection across the lifetime of tagged payments', async t => {
   })
   const full = native - terms.reserve
   const check = (credit: bigint) => classifyArrival(recipient, native, async () => credit)
+
+  await t.test('a new payout can catch up on the RPC without accepting a reverted receipt', async () => {
+    const read = client.getTransactionReceipt
+    let reads = 0
+    try {
+      client.getTransactionReceipt = async () => {
+        if (++reads === 1) throw new TransactionReceiptNotFoundError({ hash })
+        return reads === 2 ? ethReceipt() : { ...ethReceipt(), status: 'reverted' }
+      }
+      const delivery = await verifyDelivery(hash, payer, recipient, nativePlan)
+      assert.equal(delivery.amount, native)
+      assert.equal(reads, 2)
+      await assert.rejects(verifyDelivery(hash, payer, recipient, nativePlan), /unconfirmed/)
+      assert.equal(reads, 3)
+    } finally { client.getTransactionReceipt = read }
+  })
 
   await t.test('an old direct balance needs no recent zero balance or manual confirmation', async () => {
     logs = []

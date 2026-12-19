@@ -2,28 +2,48 @@ import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
-import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, parseAbi, parseAbiParameters, toHex, type Address, type Hex } from 'viem'
+import { BlockNotFoundError, InvalidInputRpcError, encodeAbiParameters, encodeEventTopics, encodeFunctionData, parseAbi, parseAbiParameters, toHex, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 
 // Use Furtive's real note SDK and Vite aliases, with a disposable account and
-// only the public RPC boundary stubbed. No signers or relayers are invoked.
+// stubbed RPC reads and wallet writes. No signers or relayers are invoked.
 Object.defineProperty(globalThis, 'localStorage', { value: { getItem: (key: string) => key === 'furtive.network' ? 'mainnet' : null }, configurable: true })
+const fetch = globalThis.fetch
+globalThis.fetch = async () => { throw Error('Unexpected network access') }
 const vite = await createServer({
   configFile: false, envFile: false,
+  plugins: [{
+    name: 'offline-vault-wallet',
+    enforce: 'pre',
+    resolveId(id) { if (id === 'virtual:vault-wallet') return '\0vault-wallet' },
+    transform(code, id) {
+      if (id.endsWith('/src/lib/furtive.ts')) return code.replace("from 'viem'", "from 'virtual:vault-wallet'")
+    },
+    load(id) {
+      if (id === '\0vault-wallet') return `
+        export * from 'viem'
+        export const writes = []
+        export const createWalletClient = () => ({
+          async writeContract(request) { writes.push(request); return '0x' + 'ab'.repeat(32) }
+        })
+      `
+    },
+  }],
   define: { 'import.meta.env.VITE_MAINNET_OPEN': '"1"' },
   resolve: {
     alias: { '@sdk': resolve('../sdk/src') },
     dedupe: ['viem', 'poseidon-lite', '@zk-kit/lean-imt', '@scure/bip39', '@noble/hashes'],
   },
-  server: { middlewareMode: true, hmr: false, watch: null, fs: { allow: [resolve('..')] } },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null, fs: { allow: [resolve('..')] } },
   optimizeDeps: { noDiscovery: true },
 })
-after(() => vite.close())
-const { client, depositAddressFor, readFundingCapacity, assertFundingCapacity, verifyPrivateCredit, addTokenFunds } = await vite.ssrLoadModule('/src/lib/furtive.ts')
+after(async () => { await vite.close(); globalThis.fetch = fetch })
+const { client, addFunds, depositAddressFor, readFundingCapacity, assertFundingCapacity, verifyPrivateCredit, addTokenFunds } = await vite.ssrLoadModule('/src/lib/furtive.ts')
+const { writes } = await vite.ssrLoadModule('\0vault-wallet')
 const { readEthCapacity, assertEthCapacity, moveEthDelivery, verifyEthCredit } = await vite.ssrLoadModule('/src/lib/furtive.ts')
 const { USDG, VAULT, ETH, GAS_RESERVE } = await vite.ssrLoadModule('/src/lib/config.ts')
 const { accountFromPhrase, newPhrase, sealNote } = await vite.ssrLoadModule('@sdk/wallet.mjs')
-const { createNote } = await vite.ssrLoadModule('@sdk/core.mjs')
+const { createNote, commitmentOf } = await vite.ssrLoadModule('@sdk/core.mjs')
 const account = await accountFromPhrase(newPhrase())
 const address = privateKeyToAccount(account.depositKey).address
 const blockNumber = 141374651n
@@ -330,6 +350,69 @@ async function nativeHistory(owner = account, value = ethAmount) {
   return { log, tx, receipt }
 }
 
+test('direct ETH reports actual receipt gas and omits an unavailable fee', async () => {
+  const wait = client.waitForTransactionReceipt
+  try {
+    for (const price of [20_000_000n, undefined]) {
+      client.waitForTransactionReceipt = async ({ hash }: { hash: Hex }) => ({
+        transactionHash: hash, status: 'success', gasUsed: 211_426n, effectiveGasPrice: price,
+      })
+      const result = await addFunds(account, ethAmount)
+      assert.equal(result.fee, price === undefined ? undefined : 4_228_520_000_000n)
+      assert.equal(result.hash, '0x' + 'ab'.repeat(32))
+    }
+  } finally { client.waitForTransactionReceipt = wait }
+})
+
+test('a lagging RPC retries only preparation, pins simulation and stops once the vault write begins', async () => {
+  native()
+  let scans = 0, simulations = 0
+  client.getLogs = async () => {
+    if (++scans === 1) throw new BlockNotFoundError({ blockNumber })
+    return []
+  }
+  client.simulateContract = async (req: { blockNumber: bigint; args: [Address, bigint, bigint] }) => {
+    assert.equal(req.blockNumber, blockNumber)
+    if (++simulations === 1) throw new InvalidInputRpcError(new Error('header not found'))
+    return { result: [await commitmentOf(req.args[2], ETH, ethAmount), 0n] }
+  }
+  const before = writes.length
+  const wait = client.waitForTransactionReceipt
+  try {
+    // The wallet transport is stubbed in the test server. An uncertain receipt
+    // must never restart preparation or signing.
+    client.waitForTransactionReceipt = async () => { throw new BlockNotFoundError({ blockNumber }) }
+    await assert.rejects(moveEthDelivery(account, paid), /confirm/)
+    assert.deepEqual({ scans, simulations, writes: writes.length - before }, { scans: 3, simulations: 2, writes: 1 })
+    assert.equal(writes[before].nonce, paid.nonce)
+    assert.equal(writes[before].dataSuffix, paid.hash)
+    assert.equal(writes[before].value, ethAmount)
+  } finally {
+    client.waitForTransactionReceipt = wait
+  }
+})
+
+test('a retry rechecks the pending nonce, aborts on unmount and stops on persistent RPC lag', async () => {
+  native()
+  let attempts = 0
+  client.simulateContract = async () => {
+    attempts++
+    client.getTransactionCount = async ({ blockTag }: { blockTag?: string }) => blockTag ? 3 : 2
+    throw new BlockNotFoundError({ blockNumber })
+  }
+  await assert.rejects(moveEthDelivery(account, paid), /in progress/)
+  assert.equal(attempts, 1)
+  native()
+  const controller = new AbortController()
+  client.getLogs = async () => { controller.abort(); return [] }
+  await assert.rejects(moveEthDelivery(account, paid, controller.signal), { name: 'AbortError' })
+  native()
+  let reads = 0
+  client.getBlockNumber = async () => { reads++; return blockNumber - 1n }
+  await assert.rejects(moveEthDelivery(account, paid), /Waiting/)
+  assert.equal(reads, 3)
+})
+
 test('ETH credit requires this exact payment, vault transaction, and an account-owned note', async () => {
   native()
   assert.equal(await verifyEthCredit(account, paid), 0n)
@@ -339,6 +422,7 @@ test('ETH credit requires this exact payment, vault transaction, and an account-
   assert.equal(await verifyEthCredit(account, paid), 0n)
   const { log, tx, receipt } = await nativeHistory()
   assert.equal(await verifyEthCredit(account, paid), ethAmount)
+  assert.equal(await moveEthDelivery(account, paid), null)
   assert.equal(await verifyEthCredit(account, { ...paid, nonce: 1 }), 0n)
   assert.equal(await verifyEthCredit(account, { ...paid, reserve: reserve + 1n }), 0n)
   const original = tx.input

@@ -1,5 +1,9 @@
 // What the app does with the vault: read the private balance, add funds, send out.
-import { createPublicClient, createWalletClient, decodeFunctionData, encodeAbiParameters, encodeFunctionData, http, parseAbi, parseAbiItem, parseEventLogs, getAddress, isAddressEqual, isHash, formatUnits, type Address, type Hex, type Log, type TransactionReceipt } from 'viem'
+import {
+  BaseError, BlockNotFoundError, ContractFunctionRevertedError, HttpRequestError, RpcError, TimeoutError, TransactionNotFoundError, TransactionReceiptNotFoundError,
+  createPublicClient, createWalletClient, decodeFunctionData, encodeAbiParameters, encodeFunctionData, http, parseAbi, parseAbiItem,
+  parseEventLogs, getAddress, isAddressEqual, isHash, formatUnits, type Address, type Hex, type Log, type TransactionReceipt,
+} from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { createNote } from '@sdk/core.mjs'
 import { sealNote, decoyNote, type Account } from '@sdk/wallet.mjs'
@@ -84,7 +88,9 @@ export async function addFunds(account: Account, amount: bigint) {
   const receipt = await client.waitForTransactionReceipt({ hash })
   if (receipt.status !== 'success' || receipt.transactionHash !== hash)
     throw new Error('The ETH vault move was not confirmed. Check your balance before continuing.')
-  return hash
+  const { gasUsed, effectiveGasPrice } = receipt
+  const fee = typeof gasUsed === 'bigint' && typeof effectiveGasPrice === 'bigint' ? gasUsed * effectiveGasPrice : undefined
+  return { hash, fee }
 }
 
 // Flow deposits reserve gas from the delivery itself. A previous gas top-up
@@ -145,13 +151,16 @@ async function ethPayment(account: Account, delivery: Delivery) {
   return { address, paid, nonce, reserve, amount: delivery.amount - reserve }
 }
 
-/** Deposit exactly the approved ETH net of gas. A second submission can never
- * use a fresh nonce, even when an RPC loses its response or lags on logs. */
-export async function moveEthDelivery(account: Account, delivery: Delivery) {
-  const { address, paid, nonce, reserve, amount } = await ethPayment(account, delivery)
+class PendingEthState extends Error {}
+
+async function prepareEthDelivery(account: Account, delivery: Delivery, signal?: AbortSignal) {
+  const payment = await ethPayment(account, delivery)
+  if (await readEthCredit(account, delivery, payment)) return null
+  signal?.throwIfAborted()
+  const { address, paid, nonce, reserve, amount } = payment
   const capacity = await assertEthCapacity(address, delivery.amount, reserve, nonce)
   if (capacity.blockNumber < paid.blockNumber || capacity.pending < delivery.amount)
-    throw new Error('Waiting for the ETH at your deposit address. Do not send again.')
+    throw new PendingEthState('Waiting for the ETH at your deposit address. Do not send again.')
   const note = await createNote({ pk: account.pk, asset: ETH, amount })
   const request = {
     address: VAULT, abi: VAULT_ABI, functionName: 'deposit',
@@ -163,21 +172,56 @@ export async function moveEthDelivery(account: Account, delivery: Delivery) {
     // the reviewed reserve, even if the account has other ETH.
     value: amount, nonce, gas: moveGas, gasPrice: capacity.reserve / moveGas,
   } as const
-  const { result } = await client.simulateContract({ ...request, account: address })
+  // A different RPC replica's latest block can predate the payout.
+  const { result } = await client.simulateContract({ ...request, account: address, blockNumber: capacity.blockNumber })
   if (result[0] !== note.commitment) throw new Error('Could not verify the ETH deposit.')
+  return { request, amount }
+}
+
+/** Allow a lagging RPC to catch up before signing. Never wrap a wallet write. */
+export async function retryEthRead<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted()
+    try {
+      return await read()
+    } catch (err) {
+      const rpc = err instanceof BaseError && !err.walk(e => e instanceof ContractFunctionRevertedError) &&
+        err.walk(e => e instanceof RpcError || e instanceof HttpRequestError || e instanceof TimeoutError ||
+          e instanceof BlockNotFoundError || e instanceof TransactionNotFoundError || e instanceof TransactionReceiptNotFoundError)
+      if (!rpc && !(err instanceof PendingEthState)) throw err
+      if (attempt >= 2) {
+        if (err instanceof PendingEthState) throw err
+        throw new Error('Could not verify the deposit on Robinhood Chain. Check the original payment.', { cause: err })
+      }
+      await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+    }
+  }
+}
+
+export async function moveEthDelivery(account: Account, delivery: Delivery, signal?: AbortSignal) {
+  const prepared = await retryEthRead(() => prepareEthDelivery(account, delivery, signal), signal)
+  if (!prepared) return null
+  signal?.throwIfAborted()
   const wallet = createWalletClient({ chain: CHAIN, transport: http(), account: privateKeyToAccount(account.depositKey) })
-  const hash = await wallet.writeContract(request)
-  const receipt = await client.waitForTransactionReceipt({ hash })
-  if (receipt.status !== 'success' || receipt.transactionHash !== hash)
-    throw new Error('The ETH vault move was not confirmed. Check your balance before continuing.')
-  return { hash, amount }
+  try {
+    const hash = await wallet.writeContract(prepared.request)
+    const receipt = await client.waitForTransactionReceipt({ hash })
+    if (receipt.status !== 'success' || receipt.transactionHash !== hash) throw new Error('Invalid vault receipt.')
+    return { hash, amount: prepared.amount }
+  } catch (err) {
+    throw new Error('Could not confirm the vault transaction. Check your private balance before retrying.', { cause: err })
+  }
 }
 
 /** Only a complete, account-owned note tied to this payout counts. This
  * read-only check also works after the note has subsequently been traded. */
 export async function verifyEthCredit(account: Account, delivery: Delivery): Promise<bigint> {
-  const { address, paid, nonce, amount } = await ethPayment(account, delivery)
+  return readEthCredit(account, delivery, await ethPayment(account, delivery))
+}
+
+async function readEthCredit(account: Account, delivery: Delivery, { address, paid, nonce, amount }: Awaited<ReturnType<typeof ethPayment>>) {
   const head = await client.getBlockNumber({ cacheTime: 0 })
+  if (head < paid.blockNumber) throw new PendingEthState('Waiting for the original payout block.')
   const span = 1_000_000n
   for (let fromBlock = paid.blockNumber; fromBlock <= head; fromBlock += span) {
     const toBlock = fromBlock + span - 1n < head ? fromBlock + span - 1n : head

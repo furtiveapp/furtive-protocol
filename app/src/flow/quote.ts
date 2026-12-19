@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   getChainIdsByNetwork, getChainMeta, getDelegateContract, getTokensForChain, isNativeToken, NATIVE_TOKEN_ADDRESS, requireViemChain,
@@ -8,7 +8,7 @@ import { createPublicClient, http, isAddressEqual, zeroAddress, type Address } f
 import { estimateL1Fee } from 'viem/op-stack'
 import { base } from 'viem/chains'
 import { CHAIN, USDG, VAULT } from '../lib/config'
-import { checkLiquidity, deliveryCall, parseBudget, readPlan } from './markets'
+import { checkLiquidity, currentPosition, deliveryCall, parseBudget, readPlan } from './markets'
 import { ethCall, type VaultTerms } from './delivery'
 import { rpcOverrides as publicRpc } from './rpc'
 
@@ -155,23 +155,37 @@ export function useFundingQuote({
     return a._source === 'wallet' && sourceChains.includes(a.chainId) && a.owner && owner &&
       isAddressEqual(a.owner, owner) && !isAddressEqual(a.owner, recipient) && !a.balanceError && !a.balanceStatus
   })
+  const selected = source && currentPosition(source, sources)
   let plan: Plan | undefined
+  let mismatch = false
   let error = flow.fees.error || flow.quote.quoteError || flow.capability?.reason || null
   if (source && terms && cap > 0n && flow.fees.ready && !error) {
-    const current = sources.find(a => assetPositionId(a) === assetPositionId(source))
     if (CHAIN.id !== usdg.chainId || [zeroAddress, VAULT, executor].some(a => isAddressEqual(recipient, a)) ||
         (!preview && (isAddressEqual(executor, previewExecutor) || !flow.assets.embeddedWalletAddress ||
           !isAddressEqual(flow.assets.embeddedWalletAddress, executor))))
       error = 'Check your funding wallet and Furtive address.'
-    else if (!current || !current.owner || !source.owner || !isAddressEqual(current.owner, source.owner) ||
-        !isAddressEqual(current.address, source.address) || current.location !== source.location ||
-        current.chainId !== source.chainId || current.decimals !== source.decimals || current.balance < cap)
+    else if (!selected || selected.balance < cap)
       error = 'Check the available balance and selected wallet.'
-    else {
-      try { plan = readPlan(flow, source, cap, recipient, executor, USDG, terms) }
-      catch { error = 'Unable to verify this ETH quote.' }
+    else if (selected.balance === source.balance) {
+      try { plan = readPlan(flow, selected, cap, recipient, executor, USDG, terms) }
+      catch { mismatch = true }
     }
   }
+  // The SDK can still expose the previous fee batch while a swap or the
+  // deposit terms change. Refresh once per input, never accept a mixed plan.
+  const [retried, setRetried] = useState<string>()
+  const { status, quote } = flow
+  const key = source && [assetPositionId(source), recipient, executor, cap, nonce, reserve].join('/')
+  const idle = (preview || !submitDisabled) && !status.isExecuting && !status.pending && !status.finalizing &&
+    !status.actionId && !status.submissionStatus && !status.txHash && !status.finalizationError
+  const retry = mismatch && idle && !quote.isQuoting && !flow.fees.isLoading && key
+  useEffect(() => {
+    if (plan && retried) setRetried(undefined)
+    if (!retry || retried === retry) return
+    setRetried(retry)
+    quote.refreshQuote()
+  }, [retry, retried, quote.refreshQuote, !!plan])
+  if (retry && retried === retry) error = 'Unable to verify this ETH quote.'
   const checks = useQuery({
     queryKey: ['furtive-quote', preview, recipient, executor, plan?.operationKey, plan?.withdrawalKey, plan?.net.toString(), nonce, reserve?.toString()],
     enabled: !!plan,
@@ -183,5 +197,5 @@ export function useFundingQuote({
   if (error && /parent posting fees|parent fee accounting/i.test(error))
     error = 'Network fees are unavailable on this chain. Choose a different network.'
   const review = plan && !error && checks.data ? checks.data : null
-  return { flow, sources, review, error }
+  return { flow, sources, selected, review, error }
 }

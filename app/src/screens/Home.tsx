@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useCallback, useRef, useEffect, useMemo, use
 import { furtiveStats, type FurtiveStats } from '@/lib/furtive-token'
 import { AnimatePresence, motion } from 'motion/react'
 import qrcode from 'qrcode-generator'
+import { formatEther } from 'viem'
 import type { Account } from '@sdk/wallet.mjs'
 import { Action, Button, Check, Icon, Peeker, Screen, Sheet, Spinner, Ticker, ease, spring, cn } from '@/components/ui'
 import { CHAIN, GAS_RESERVE, IS_MAINNET, LISTED, PREVIOUS_VAULT, RELAYER_URL, USDG, explorerTx } from '@/lib/config'
@@ -440,7 +441,7 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
   const amount = checked?.amount
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(false)
-  const [moved, setMoved] = useState<{ amount: bigint; fee: bigint } | null>(null)
+  const [moved, setMoved] = useState<{ amount: bigint; fee?: bigint } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const arrived = wallet.depositBalance > GAS_RESERVE ? wallet.depositBalance - GAS_RESERVE : 0n
   // Free test ETH for a first trade, so nobody has to leave for the faucet.
@@ -513,8 +514,8 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
     setBusy(true)
     setError(null)
     try {
-      const hash = await addFunds(account, amount)
-      setMoved({ amount, fee: wallet.depositBalance > amount ? wallet.depositBalance - amount : 0n })
+      const { hash, fee } = await addFunds(account, amount)
+      setMoved({ amount, fee })
       logActivity(account, { kind: 'add', amount: eth(amount), hash, at: Date.now() })
       notify('success')
       setDone(true)
@@ -537,7 +538,7 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
         </p>
         {moved && (
           <p className="mt-2 text-[14px] text-muted">
-            {eth(moved.amount)} ETH is now private.{moved.fee > 0n && <> The network took {eth(moved.fee)} ETH to move it in.</>}
+            {formatEther(moved.amount)} ETH is now private.{moved.fee !== undefined && <> The network fee was {formatEther(moved.fee)} ETH.</>}
           </p>
         )}
         {flowEnabled && <TokenArrivals key={recipient} account={account} wallet={wallet}
@@ -566,11 +567,11 @@ export function AddSheet({ account, wallet, onDone }: { account: Account; wallet
             <FromAnotherChain recipient={recipient} onBusy={setFlowBusy}
               eligible={async () => (await betaStatus(account)).status === 'unlocked' && depositAddressFor(account) === wallet.depositAddress}
               credit={(payment) => verifyEthCredit(account, payment)}
-              move={async (payment) => {
+              move={async (payment, signal) => {
                 setBusy(true)
                 try {
-                  const { hash, amount } = await moveEthDelivery(account, payment)
-                  logActivity(account, { kind: 'add', amount: eth(amount), hash, at: Date.now() })
+                  const result = await moveEthDelivery(account, payment, signal)
+                  if (result) logActivity(account, { kind: 'add', amount: eth(result.amount), hash: result.hash, at: Date.now() })
                 } finally { setBusy(false) }
               }}
               onDone={onDone} />
